@@ -36,12 +36,89 @@ module FFT_wrapper
     logical :: is_sp
   end type fft_obj
 
+  ! One owner per allocation; ranked array pointers are non-owning views.
+  type fft_buffer
+    complex(DP), pointer, contiguous :: data(:) => null()
+#ifdef __FFTW3
+    type(C_PTR), private :: base = C_NULL_PTR
+#endif
+  end type fft_buffer
+
   public :: fft_obj
+  public :: fft_buffer, FFT_wrapper_allocate, FFT_wrapper_free, FFT_wrapper_alignment
   public :: OCEAN_FORWARD, OCEAN_BACKWARD
   public :: FFT_wrapper_init, FFT_wrapper_delete, FFT_wrapper_split, FFT_wrapper_single
   public :: FFT_wrapper_init_sp, FFT_wrapper_single_sp
 
   contains
+
+  ! Allocate complex FFT storage through the selected backend.
+  subroutine FFT_wrapper_allocate( extents, buffer, ierr )
+    implicit none
+    integer, intent( in ) :: extents(:)
+    type( fft_buffer ), intent( out ) :: buffer
+    integer, intent( out ) :: ierr
+    integer(I8) :: nElements, maxElements
+    integer :: i
+
+    ierr = 1
+    if( any( extents .lt. 0 ) ) return
+    maxElements = huge( 0_I8 ) / int( sizeDoubleComplex, I8 )
+#ifdef __FFTW3
+    maxElements = min( maxElements, int( huge( 0_C_SIZE_T ) / int( sizeDoubleComplex, C_SIZE_T ), I8 ) )
+#endif
+    nElements = 1
+    if( any( extents .eq. 0 ) ) then
+      nElements = 0
+    else
+      do i = 1, size( extents )
+        if( nElements .gt. maxElements / int( extents(i), I8 ) ) return
+        nElements = nElements * int( extents(i), I8 )
+      enddo
+    endif
+    ! Keep a valid target for zero-sized ranked views.
+    nElements = max( nElements, 1_I8 )
+#ifdef __FFTW3
+!$OMP CRITICAL( FFT_WRAPPER_MEMORY )
+    buffer%base = fftw_alloc_complex( int( nElements, C_SIZE_T ) )
+!$OMP END CRITICAL( FFT_WRAPPER_MEMORY )
+    if( .not. c_associated( buffer%base ) ) return
+    call c_f_pointer( buffer%base, buffer%data, [nElements] )
+    ierr = 0
+#else
+    allocate( buffer%data( nElements ), STAT=ierr )
+#endif
+  end subroutine FFT_wrapper_allocate
+
+  ! Release only the owning allocation, then invalidate its storage view.
+  subroutine FFT_wrapper_free( buffer )
+    implicit none
+    type( fft_buffer ), intent( inout ) :: buffer
+
+#ifdef __FFTW3
+!$OMP CRITICAL( FFT_WRAPPER_MEMORY )
+    if( c_associated( buffer%base ) ) call fftw_free( buffer%base )
+!$OMP END CRITICAL( FFT_WRAPPER_MEMORY )
+    buffer%base = C_NULL_PTR
+#else
+    if( associated( buffer%data ) ) deallocate( buffer%data )
+#endif
+    nullify( buffer%data )
+  end subroutine FFT_wrapper_free
+
+  ! Compare buffer addresses on the initializing thread, before filling data.
+  integer function FFT_wrapper_alignment( value )
+    implicit none
+    complex(DP), target, intent( inout ) :: value
+#ifdef __FFTW3
+    real(C_DOUBLE), pointer, contiguous :: probe(:)
+
+    call c_f_pointer( c_loc( value ), probe, [1] )
+    FFT_wrapper_alignment = fftw_alignment_of( probe )
+#else
+    FFT_wrapper_alignment = 0
+#endif
+  end function FFT_wrapper_alignment
 
   subroutine FFT_wrapper_init( zn, fo, io, fh )!, nthread )
     implicit none

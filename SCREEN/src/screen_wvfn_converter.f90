@@ -10,12 +10,14 @@
 !
 module screen_wvfn_converter
   use AI_kinds, only : DP, I8
+  use FFT_wrapper, only : fft_buffer, FFT_wrapper_allocate, FFT_wrapper_free, FFT_wrapper_alignment
 
   implicit none
   private
 
   type xHolder
-    complex(dp), allocatable :: cUofX(:,:,:,:)
+    complex(dp), pointer, contiguous :: cUofX(:,:,:,:) => null()
+    type( fft_buffer ) :: cBuffer
     real(dp), allocatable :: rUofX(:,:,:,:)
 
     complex(dp), allocatable :: cPgrid(:,:,:,:,:)
@@ -1650,30 +1652,41 @@ module screen_wvfn_converter
     integer, intent( in ) :: ngvecs, nbands
     integer, intent( in ) :: gvecs( :,: )
     complex(DP), intent( in ) :: uofg( :, : )
-    complex(DP), intent( out ) :: uofx( :, :, :, : )
+    complex(DP), contiguous, intent( out ) :: uofx( :, :, :, : )
 !#ifdef __FFTW3
 !    type(C_PTR) :: bplan
     type( fft_obj ), allocatable :: bplan( : )
     integer :: dims(3)
-    integer :: i, j, k, ig, ib
+    integer :: i, j, k, ig, ib, nplans, ialign
 
     dims(1) = size( uofx, 1 )
     dims(2) = size( uofx, 2 )
     dims(3) = size( uofx, 3 )
     if( dims(1) .lt. 1 ) return
-    ! almost certainly need to reverse dims
+    if( nbands .eq. 0 ) return
+
+    ! A shared plan requires equivalent alignment at every band start.
+    ! This is overkill as by construction alignment is preserved to 1024 bytes in excess of the 64 FFTW uses
+    nplans = 1
+    ialign = FFT_wrapper_alignment( uofx(1,1,1,1) )
+    do ib = 2, nbands
+      if( FFT_wrapper_alignment( uofx(1,1,1,ib) ) .ne. ialign ) then
+        nplans = nbands
+        exit
+      endif
+    enddo
 !    bplan = fftw_plan_many_dft( 3, dims, nbands, uofx, 
-    allocate( bplan( nbands ), STAT=ierr )
+    allocate( bplan( nplans ), STAT=ierr )
     if( ierr .ne. 0 ) return
     ib = 1
     call FFT_wrapper_init( dims, bplan( ib ), uofx(:,:,:,ib), 1000+myid )
-    do ib = 2, nbands
+    do ib = 2, nplans
       call FFT_wrapper_init( dims, bplan( ib ), uofx(:,:,:,ib) )
     enddo
     
 #ifdef __FFTW3
-!$OMP PARALLEL DO DEFAULT( NONE ) &
-!$OMP SHARED( nbands, dims, ngvecs, gvecs, uofx, uofg, bplan ) &
+!$OMP PARALLEL DO DEFAULT( NONE ) SCHEDULE( STATIC ) &
+!$OMP SHARED( nbands, dims, ngvecs, gvecs, uofx, uofg, bplan, nplans ) &
 !$OMP PRIVATE( ib, ig, i, j, k )
 #endif
     do ib = 1, nbands
@@ -1703,7 +1716,7 @@ module screen_wvfn_converter
       endif
       
 
-      call  FFT_wrapper_single( uofx(:,:,:,ib), OCEAN_BACKWARD, bplan(ib), .false. )
+      call  FFT_wrapper_single( uofx(:,:,:,ib), OCEAN_BACKWARD, bplan(min(ib,nplans)), .false. )
 !    enddo
 
 !    do j = 1, nbands
@@ -1716,7 +1729,7 @@ module screen_wvfn_converter
 !$OMP END PARALLEL DO
 #endif
     
-    do ib = 1, nbands
+    do ib = 1, nplans
       call FFT_wrapper_delete( bplan( ib ) )
     enddo
     deallocate( bplan )
@@ -1742,7 +1755,8 @@ module screen_wvfn_converter
     complex(DP), intent( in ) :: uofg( :, : )
     real(DP), intent( out ) :: uofx( :, :, :, : )
 !#ifdef __FFTW3
-    complex(DP), allocatable :: tempC(:,:,:)
+    complex(DP), pointer, contiguous :: tempC(:,:,:)
+    type( fft_buffer ) :: tempBuffer
 !    type(C_PTR) :: bplan
     type(fft_obj) :: bplan
 
@@ -1754,11 +1768,11 @@ module screen_wvfn_converter
     dims(2) = size( uofx, 2 )
     dims(3) = size( uofx, 3 )
     if( dims(1) .lt. 1 ) return
-    ! almost certainly need to reverse dims
 !    bplan = fftw_plan_many_dft( 3, dims, nbands, uofx, 
 
-    allocate( tempC( dims(1), dims(2), dims(3) ), STAT=ierr )
+    call FFT_wrapper_allocate( dims, tempBuffer, ierr )
     if( ierr .ne. 0 ) return
+    tempC(1:dims(1),1:dims(2),1:dims(3)) => tempBuffer%data
 #if 0
 
     do ib = 1, nbands
@@ -1791,11 +1805,13 @@ module screen_wvfn_converter
 
 #ifdef __FFTW3
     allocErr = 0
-!$    deallocate( tempC )
+!$    call FFT_wrapper_free( tempBuffer )
+!$    nullify( tempC )
 !$OMP PARALLEL DEFAULT( NONE ) &
 !$OMP SHARED( bplan, nbands, ngvecs, dims, uofg, uofx, gvecs, allocErr ) &
-!$OMP PRIVATE( ib, ig, i, j, k, tempC, threadErr )
-!$    allocate( tempC( dims(1), dims(2), dims(3) ), STAT=threadErr )
+!$OMP PRIVATE( ib, ig, i, j, k, tempC, tempBuffer, threadErr )
+!$    call FFT_wrapper_allocate( dims, tempBuffer, threadErr )
+!$    if( threadErr .eq. 0 ) tempC(1:dims(1),1:dims(2),1:dims(3)) => tempBuffer%data
 !$    if( threadErr .ne. 0 ) then
 !$OMP CRITICAL
 !$      allocErr = max( allocErr, abs( threadErr ) )
@@ -1803,7 +1819,7 @@ module screen_wvfn_converter
 !$    endif
 !$OMP BARRIER
 !$    if( allocErr .eq. 0 ) then
-!$OMP DO
+!$OMP DO SCHEDULE( STATIC )
 #endif
     do ib = 1, nbands
       tempC(:,:,:) = 0.0_DP
@@ -1843,11 +1859,13 @@ module screen_wvfn_converter
 #ifdef __FFTW3
 !$OMP END DO
 !$    endif
-    if( allocated( tempC ) ) deallocate( tempC )
+    call FFT_wrapper_free( tempBuffer )
+    nullify( tempC )
 !$OMP END PARALLEL
     ierr = allocErr
 #else
-    deallocate( tempC )
+    call FFT_wrapper_free( tempBuffer )
+    nullify( tempC )
 #endif
 
 !    call fftw_destroy_plan( bplan )
@@ -1883,8 +1901,10 @@ module screen_wvfn_converter
                 uofx%isInitGrid( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), STAT=ierr )
     else
       uofx%isReal = .false.
-      allocate( uofx%cUofX( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
-                uofx%cPgrid( i, uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
+      call FFT_wrapper_allocate( [uofx%dims,nbands], uofx%cBuffer, ierr )
+      if( ierr .ne. 0 ) return
+      uofx%cUofX(1:uofx%dims(1),1:uofx%dims(2),1:uofx%dims(3),1:nbands) => uofx%cBuffer%data
+      allocate( uofx%cPgrid( i, uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
                 uofx%isInitGrid( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), STAT=ierr )
     endif
 
@@ -1893,7 +1913,8 @@ module screen_wvfn_converter
   subroutine swl_cleanUofX( uofx )  
     type( xHolder ), intent( inout ) :: uofx
 
-    if( allocated( uofx%cUofX ) ) deallocate ( uofx%cUofX )
+    call FFT_wrapper_free( uofx%cBuffer )
+    nullify( uofx%cUofX )
     if( allocated( uofx%rUofX ) ) deallocate ( uofx%rUofX )
     if( allocated( uofx%cPgrid ) ) deallocate ( uofx%cPgrid )
     if( allocated( uofx%rPgrid ) ) deallocate ( uofx%rPgrid )
