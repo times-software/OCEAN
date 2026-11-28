@@ -2595,6 +2595,7 @@ module screen_wvfn_converter
     complex(DP) :: R, C
     real(DP) :: dx, dy, dz, rvec(3), phse, invAvecs(3,3)
     integer :: dims(3), ib, ip, i, j, iy, iz, iyy, izz, offset
+    integer :: allocErr, threadErr
 
 
     allocate( pointMap( 3, npts ), distanceMap( 3, npts ), phase( npts ), stat=ierr )
@@ -2662,12 +2663,28 @@ module screen_wvfn_converter
     ! The amount of computation and data fetching is greatly reduced if we can re-use, and the 
     ! re-used array is in order (whereas sometimes we'll wander around the PBC of the Bloch functions).
 !    allocate( isInitGrid( dims(1), dims(2), dims(3) ), PGrid( order, dims(1), dims(2), dims(3) ) )
-    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order), STAT=ierr )
-    if( ierr .ne. 0 ) return
     dx = 1.0_dp / dims( 1 )
     dy = 1.0_dp / dims( 2 )
     dz = 1.0_dp / dims( 3 )
 
+    allocErr = 0
+!$OMP PARALLEL DEFAULT( NONE ) &
+!$OMP SHARED( order, nbands, npts, pointMap, offset, dx, dy, dz, isInitGrid, uofx, Pgrid ) &
+!$OMP SHARED( wvfn, distanceMap, iband, dims, phase, allocErr ) &
+!$OMP PRIVATE( P, QGrid, Q, RGrid, threadErr ) &
+!$OMP PRIVATE( ib, ip, iz, iy, izz, iyy, R, C )
+
+    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order), STAT=threadErr )
+    ! All threads must make the same decision before the band worksharing loop.
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    if( allocErr .eq. 0 ) then
+
+!$OMP DO SCHEDULE( STATIC )
     do ib = 1, nbands
       ! New band, nothing is correct
 !      isInitGrid(:,:,:) = .false.
@@ -2732,8 +2749,15 @@ module screen_wvfn_converter
       enddo ! ip
 
     enddo ! ib
+!$OMP END DO NOWAIT
 
-    deallocate( P, Q, QGrid, RGrid )
+    endif
+    if( allocated( P ) ) deallocate( P )
+    if( allocated( Q ) ) deallocate( Q )
+    if( allocated( Qgrid ) ) deallocate( Qgrid )
+    if( allocated( Rgrid ) ) deallocate( Rgrid )
+!$OMP END PARALLEL
+    ierr = allocErr
     deallocate( pointMap, phase )
 
 
