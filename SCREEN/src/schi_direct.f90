@@ -1064,18 +1064,24 @@ module schi_direct
       enddo
 
 !      k = 0
+!$OMP PARALLEL DO DEFAULT( NONE ) COLLAPSE( 2 ) SCHEDULE( STATIC ) &
+!$OMP SHARED( nlm, nr, nang, npt, FullSpace, slice_ymu, temp, ipt, iir ) &
+!$OMP PRIVATE( ilm, ir, i, j )
       do ilm = 1, nlm
         do ir = 1, nr
 !          k = k + 1
           do i = 1, nang
+!$OMP SIMD PRIVATE( j )
             do j = 1, npt
               ! ipt
               temp( j, ir+iir, ilm ) = temp( j, ir+iir, ilm ) & 
                                      + FullSpace( j, (ir-1)*nang + i + ipt ) * slice_ymu( i, ilm )
             enddo
+!$OMP END SIMD
           enddo
         enddo
       enddo
+!$OMP END PARALLEL DO
 
       ipt = ipt + nang*nr
       iir = iir + nr
@@ -1114,6 +1120,9 @@ module schi_direct
         enddo
       enddo
 
+!$OMP PARALLEL DO DEFAULT( NONE ) COLLAPSE( 2 ) SCHEDULE( STATIC ) &
+!$OMP SHARED( nlm, grid, nr, nang, temp, slice_ymu, ProjectedSpace, ipt, iir ) &
+!$OMP PRIVATE( ilm, ir, jlm, jr, i, k, su )
       do ilm = 1, nlm
         do ir = 1, grid%nr
 
@@ -1121,17 +1130,20 @@ module schi_direct
             k = 0
             do jr = 1, nr
               su = 0.0_DP
+!$OMP SIMD PRIVATE( i ) LINEAR( k:1 ) REDUCTION( +:su )
               do i = 1, nang
                 k = k + 1
 !                ProjectedSpace(jr+iir,jlm,ir,ilm) = ProjectedSpace(jr+iir,jlm,ir,ilm) &
 !                  + temp( k+ipt, ir, ilm ) * slice_ymu( i, jlm )
                 su = su + temp( k+ipt, ir, ilm ) * slice_ymu( i, jlm )
               enddo
+!$OMP END SIMD
               ProjectedSpace(jr+iir,jlm,ir,ilm) = su
             enddo
           enddo
         enddo
       enddo
+!$OMP END PARALLEL DO
 
       ipt = ipt + nang*nr
       iir = iir + nr
