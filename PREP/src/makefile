@@ -32,7 +32,8 @@ ocean_cks.o:   ocean_cks.f90 ../../Modules/ai_kinds.o ../../Modules/ocean_interp
                ../../Modules/screen_opf.o prep_system.o \
                ../../Modules/ocean_constants.o ../../Modules/ocean_dft_files.o ../../Modules/ocean_mpi.o
 
-ocean_tmels.o:   ocean_tmels.f90 ../../Modules/ai_kinds.o ../../Modules/ocean_mpi.o prep_system.o
+ocean_tmels.o:   ocean_tmels.f90 ../../Modules/ai_kinds.o ../../Modules/ocean_mpi.o prep_system.o \
+                 ../../Modules/ocean_dft_files.o ../../Modules/screen_timekeeper.o
 
 prep_system.o:   prep_system.f90 ../../Modules/periodic.o ../../Modules/ai_kinds.o ../../Modules/ocean_phys.o \
                ../../Modules/ocean_mpi.o

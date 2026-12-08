@@ -152,13 +152,13 @@ copyAndCompare( $newPrepData->{'bse'}, $commonOceanData->{'bse'}, $prepData->{'b
                 $fake, [ "val_start" ] );
 
 copyAndCompare( $newPrepData->{'bse'}, $commonOceanData->{'calc'}, $prepData->{'bse'},
-                $newPrepData->{'bse'}, ["nonzero_q", "photon_q"] );
+                $newPrepData->{'bse'}, ["photon_q"] );
 
 copyAndCompare( $newPrepData->{'bse'}, $dftData->{'general'}, $prepData->{'bse'},
                 $newPrepData->{'bse'}, ["nspin"] );
 
 copyAndCompare( $newPrepData->{'bse'}, $dftData->{'bse'}, $prepData->{'bse'},
-                $newPrepData->{'bse'}, ["split"] );
+                $newPrepData->{'bse'}, ["split", "nonzero_q"] );
 copyAndCompare( $newPrepData->{'bse'}, $dftData->{'bse'}, $prepData->{'bse'},
                 $fake, [ "brange", "max_occ_band", "min_unocc_band" ] );
 
@@ -276,6 +276,8 @@ unless( $newPrepData->{'bse'}->{'complete'} )
   chdir "BSE";
 
   writeOceanPrepInput( $newPrepData->{'bse'});
+  writeUmklapp( $newPrepData->{'bse'}, $dftData );
+  my $directories = $dftData->{'bse'}->{'directories'};
 
   my @extraFiles = ("specpnt.5", "Pquadrature", "sphpts" );
   foreach( @extraFiles )
@@ -285,9 +287,9 @@ unless( $newPrepData->{'bse'}->{'complete'} )
 
   if( $newPrepData->{'bse'}->{'program'} eq 'qe' )
   {
-    copyLinkQE( $newPrepData->{'bse'});
+    copyLinkQE( $directories );
   } elsif ( $newPrepData->{'bse'}->{'program'} eq 'abi' ) {
-    copyLinkABI( $newPrepData->{'bse'});
+    copyLinkABI( $directories );
   } else {
     die "Bad DFT: $newPrepData->{'program'}\n";
   }
@@ -355,7 +357,7 @@ exit 0;
 
 sub copyLinkQE
 {
-  my ($hashRef) = @_;
+  my ($directories) = @_;
 
   foreach my $d ( "Out", "Out_shift" ) {
     if( -l $d )  # Out is an existing link
@@ -372,50 +374,15 @@ sub copyLinkQE
     }
   }
 
-  # Three cases here. Either no finite-q, finite-q single directory, or finite-q two directories
-  # Do the two-directory versions first
-  if( $hashRef->{'split'} ) {
-    my $rundir = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],  
-                   $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2], $hashRef->{'kshift'}[0],
-                   $hashRef->{'kshift'}[1], $hashRef->{'kshift'}[2];
-    my $dirname = catdir( updir(), updir(), "DFT", $rundir, "Out" );
-    symlink ($dirname, "Out_shift") == 1 or die "Failed to link Out\n$!";
-    if( -e catfile( "Out_shift", "system.save", "data-file-schema.xml" ) ) {
-      copy( catfile( updir(), updir(), "DFT", $rundir, "QE_EIGS.txt"), "QE_EIGS_shift.txt" );
-    }
-
-    my @kshift;
-    for( my $i=0; $i<3; $i++ ) {
-      my $kactual = $hashRef->{'kshift'}[$i]/$hashRef->{'kmesh'}[$i];
-      $kactual -= $hashRef->{'photon_q'}[$i];
-      while( $kactual < 0 ) { $kactual += 1; }
-      while( $kactual >= 1 ) { $kactual -= 1; }
-      $kactual *= $hashRef->{'kmesh'}[$i];
-      $kshift[$i] = $kactual;
-    } 
-    my $rundir = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],  
-                   $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2], $kshift[0],
-                   $kshift[1], $kshift[2];
-    my $dirname = catdir( updir(), updir(), "DFT", $rundir, "Out" );
-    symlink ($dirname, "Out") == 1 or die "Failed to link Out\n$!";
-    if( -e catfile( "Out", "system.save", "data-file-schema.xml" ) ) {
-      copy( catfile( updir(), updir(), "DFT", $rundir, "QE_EIGS.txt"), "QE_EIGS.txt" );
-    }
-  } else {
-    my $rundir;
-    if( $hashRef->{'nonzero_q'} ) {
-      $rundir = sprintf "ks%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],  
-                       $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2], $hashRef->{'kshift'}[0],
-                       $hashRef->{'kshift'}[1], $hashRef->{'kshift'}[2];
-    } else {
-      $rundir = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],  
-                       $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2], $hashRef->{'kshift'}[0],
-                       $hashRef->{'kshift'}[1], $hashRef->{'kshift'}[2];
-    }
-    my $dirname = catdir( updir(), updir(), "DFT", $rundir, "Out" );
-    symlink ($dirname, "Out") == 1 or die "Failed to link Out\n$!";
-    if( -e catfile( "Out", "system.save", "data-file-schema.xml" ) ) {
-      copy( catfile( updir(), updir(), "DFT", $rundir, "QE_EIGS.txt"), "QE_EIGS.txt" );
+  # DFT records conduction first, while PREP reads valence from Out.
+  my @links = @$directories == 2 ? ( "Out_shift", "Out" ) : ( "Out" );
+  for( my $i = 0; $i < scalar @links; $i++ ) {
+    my $rundir = catdir( updir(), updir(), "DFT", $directories->[$i] );
+    my $link = $links[$i];
+    symlink( catdir( $rundir, "Out" ), $link ) == 1 or die "Failed to link $link\n$!";
+    if( -e catfile( $link, "system.save", "data-file-schema.xml" ) ) {
+      my $eigs = $link eq "Out_shift" ? "QE_EIGS_shift.txt" : "QE_EIGS.txt";
+      copy( catfile( $rundir, "QE_EIGS.txt" ), $eigs );
     }
   }
 
@@ -449,31 +416,58 @@ sub copyLinkQE
 
 sub copyLinkABI
 {
-  my ($hashRef) = @_;
+  my ($directories) = @_;
 
-
-  my $rundir = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],
-                   $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2], $hashRef->{'kshift'}[0],
-                   $hashRef->{'kshift'}[1], $hashRef->{'kshift'}[2];
-
-  my $file = "NSCFx_WFK";
-  my $targ = "RUN0001_WFK";
-  if( -l $targ )  # Out is an existing link
-  {
-    unlink $targ or die "Problem cleaning old $targ link\n$!";
+  # DFT records conduction first, while PREP reads valence first.
+  my @files = map { catfile( updir(), updir(), "DFT", $_, "NSCFx_WFK" ) } reverse @$directories;
+  foreach my $file (@files) {
+    die "Failed to find ABINIT wavefunctions at $file\n" unless( -f $file );
   }
-  elsif( -e $targ ) #or Out is some other file
-  {
-    unlink $targ;
+  foreach my $i (0 .. $#files) {
+    my $targ = sprintf "RUN%04d_WFK", $i+1;
+    if( -l $targ || -e $targ ) {
+      unlink $targ or die "Problem cleaning old $targ\n$!";
+    }
+    symlink( $files[$i], $targ ) or die "Failed to link $targ\n$!";
   }
-  my $dirname = catdir( updir(), updir(), "DFT", $rundir, $file );
-  symlink ($dirname, $targ) == 1 or die "Failed to link $targ\n$!";
-
-  
-
   open TMP, ">", "wvfn.ipt" or die "Failed to open wvfn.ipt for writing\n$!";
   print TMP "abinit\n";
   close TMP;
+}
+
+# Pack the shifts from the wavefunctions PREP will read, in valence/conduction order.
+sub writeUmklapp
+{
+  my ( $hashRef, $dftData ) = @_;
+  my $directories = $dftData->{'bse'}->{'directories'};
+  my $split = $hashRef->{'split'};
+  my $stride = !$split && $hashRef->{'nonzero_q'} ? 2 : 1;
+  my $nk = $hashRef->{'kmesh'}[0] * $hashRef->{'kmesh'}[1] * $hashRef->{'kmesh'}[2];
+  my $nfiles = $split ? 2 : 1;
+  die "Expected $nfiles BSE directories in dft.json\n"
+    unless( ref($directories) eq 'ARRAY' && @$directories == $nfiles );
+
+  my @shifts;
+  foreach my $dirname (@$directories) {
+    my $grid = $dftData->{'znscf'}->{$dirname}->{'umklapp'};
+    die "Missing or invalid Umklapp shifts for $dirname in dft.json\n"
+      unless( ref($grid) eq 'ARRAY' && @$grid == $nk * $stride
+              && !grep { ref($_) ne 'ARRAY' || @$_ != 3 || grep { !defined($_) || $_ !~ /^-?\d+\z/ } @$_ } @$grid );
+    push @shifts, $grid;
+  }
+  my $origin = $dftData->{'bse'}->{'valence_origin_shift'};
+  die "Missing or invalid split valence origin shift in dft.json\n"
+    if( $split && (ref($origin) ne 'ARRAY' || @$origin != 3
+                   || grep { !defined($_) || $_ !~ /^-?\d+\z/ } @$origin) );
+
+  open OUT, ">", "umklapp.ipt" or die "Failed to open umklapp.ipt\n$!";
+  print OUT "$nk\n";
+  for( my $i = 0; $i < $nk; $i++ ) {
+    my @val = @{$shifts[-1]->[$i * $stride]};
+    @val = map { $val[$_] + $origin->[$_] } 0 .. 2 if( $split );
+    print OUT join(" ", @val, @{$shifts[0]->[$i * $stride + $stride - 1]}) . "\n";
+  }
+  close OUT or die "Failed to close umklapp.ipt\n$!";
 }
 
 sub writeOceanPrepInput
@@ -538,9 +532,8 @@ sub writeOceanPrepInput
   close OUT;
 
   open OUT, ">", "qinunitsofbvectors.ipt" or die $!;
-  printf  OUT "% .16g  % .16g  % .16g\n", $hashRef->{'photon_q'}[0],
-                              $hashRef->{'photon_q'}[1],
-                              $hashRef->{'photon_q'}[2];
+  my @q = $hashRef->{'nonzero_q'} ? @{$hashRef->{'photon_q'}} : ( 0, 0, 0 );
+  printf  OUT "% .17g  % .17g  % .17g\n", @q;
   close OUT;
 
   open OUT, ">", "xmesh.ipt" or die $!;

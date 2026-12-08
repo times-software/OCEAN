@@ -10,72 +10,54 @@
 !
 module ocean_tmels
   use AI_kinds, only : DP
+#ifdef MPI_F08
+  use ocean_mpi, only : MPI_File
+#endif
 
   implicit none
   private
 
-  logical, save :: fancyFileView = .false.
   logical, save :: is_init = .false.
+#ifdef MPI_F08
+  type(MPI_File), save :: tmelsFH
+#else
   integer, save :: tmelsFH
+#endif
+#ifdef MPI
+  integer, allocatable, save :: conBandEnd(:)
+#endif
 
   public :: ocean_tmels_open, ocean_tmels_close, ocean_tmels_calc, ocean_tmels_legacy
 
   contains
 
 
-  subroutine ocean_tmels_calc( ikpt, ispin, nValBands, nConBands, valGvecs, conGvecs, &
-                               ValUofG, conUofG, nkpts, totValBand, totConBand, startVal, startCon, ierr )
-    integer, intent( in ) :: ikpt, ispin, nValBands, nConBands, valGvecs(:,:), conGvecs(:,:), &
-                             nkpts, totValBand, totConBand, startVal, startCon
-    complex(DP), intent( in ) :: ValUofG(:,:), conUofG(:,:)
-    integer, intent(inout) :: ierr
-
-    if( .not. is_init ) then
-      ierr = 10123
-      return
-    endif
-
-    if( .true. ) then
-      call tmelsCalc( ikpt, ispin, nValBands, nConBanDs, valGvecs, conGvecs, &
-                       ValUofG, conUofG, nkpts, totValBand, totConBand, startVal, startCon, ierr )
-
-    else
-!      call tmelsCalcUmklapp
-    endif
-
-  end subroutine ocean_tmels_calc
-
-
-  subroutine tmelsCalc( ikpt, ispin, nValBands, nConBands, valGvecs, conGvecs, &
-                        ValUofG, conUofG, nkpts, totValBand, totConBand, startVal, startCon, ierr )
-    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, MPI_OFFSET_KIND
-    use prep_system, only : psys, params, physical_system, system_parameters
-    integer, intent( in ) :: ikpt, ispin, nValBands, nConBands, valGvecs(:,:), conGvecs(:,:), &
-                             nkpts, totValBand, totConBand, startVal, startCon
+  subroutine ocean_tmels_calc( ikpt, ispin, valGvecs, conGvecs, ValUofG, conUofG, ierr )
+    integer, intent( in ) :: ikpt, ispin, valGvecs(:,:), conGvecs(:,:)
     complex(DP), intent( in ) :: ValUofG(:,:), conUofG(:,:)
     integer, intent(inout) :: ierr
 
     complex(DP), allocatable :: tmels(:,:)
     integer, allocatable :: gVecMap(:)
-    integer :: i, j, k, nGV, nGC
-    integer(MPI_OFFSET_KIND) :: offset
+    integer :: i, j, k, nGV, nGC, nValBands, nConBands
 
-    if( ikpt .lt. 1 ) then
-      i = 0
-      ! zero length write, but do need a valid buffer
-      if( fancyFileView ) then
-        call MPI_FILE_WRITE_ALL( tmelsFH, valUofG, i, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-      endif
+    if( .not. is_init ) then
+      ierr = 10123
       return
     endif
+    if( ikpt .lt. 1 ) return
 
-    allocate( tmels( nValBands, nConBands ) )
+    nValBands = size( valUofG, 2 )
+    nConBands = size( conUofG, 2 )
+    allocate( tmels( nValBands, nConBands ), stat=ierr )
+    if( ierr .ne. 0 ) return
     ! for openmp move to first touch
     tmels = 0.0_DP
     nGV = size( valGvecs, 2 )
     nGC = size( conGvecs, 2 )
 
-    allocate( gVecMap( nGV ) )
+    allocate( gVecMap( nGV ), stat=ierr )
+    if( ierr .ne. 0 ) return
     do i = 1, nGV
       do j = i, nGC
         if( valGvecs( 1, i ) .eq. conGvecs( 1, j ) &
@@ -109,117 +91,177 @@ module ocean_tmels
   
 
     deallocate( gVecMap )
-    i = nValBands * nConBands
-    if( fancyFileView ) then
-      call MPI_FILE_WRITE_ALL( tmelsFH, tmels, i, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-    else
-      offset = ( ( ispin - 1 ) * nkpts + ikpt - 1 ) * totValBand * totConBand
-      offset = offset + ( startCon - 1 ) * totValBand
-!      offset = offset * 16
-      write(6,*) ikpt, offset
-      call MPI_FILE_WRITE_AT( tmelsFH, offset, tmels, i, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-
-#if 0
-      do i = 1, nConBands
-        do j = 1, nValBands
-          write(999,*) real(tmels(j,i)), aimag(tmels(j,i))
-        enddo
-      enddo
+#ifdef MPI
+    call tmels_write( ikpt, ispin, tmels, ierr )
+#else
+    write( tmelsFH, iostat=ierr ) tmels
 #endif
 
-    endif
-  
-    deallocate( tmels ) 
+  end subroutine ocean_tmels_calc
 
-  end subroutine tmelsCalc
+#ifdef MPI
+  ! Gather consecutive conduction-band columns within each pool before its root writes them.
+  subroutine tmels_write( ikpt, ispin, tmels, ierr )
+    use ocean_dft_files, only : odf_nprocPerPool, odf_poolID, odf_poolComm
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_GATHERV, MPI_ERR_COUNT
+    use prep_system, only : params
+    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
 
-    
-  ! nValBands = number of valence bands in calc
-  ! nConBands = number of conduction bands in calc
-  ! myConBands = number that this processor is use
-  ! myConBandStart => The block of bands this processor is treating might start somewhere other than the first
-  ! myKStart -> Like the previous might not start on the first k-point
-  ! kStride = this is the number of k-point reading pools
-  !
-  ! If there are 4 i/o pools, I might read the 1, 5, 9, k-points
-  subroutine ocean_tmels_open( nValBands, nConBands, myConBands, myConBandStart, myNK, myKStart, kStride, ierr )
-    use ocean_mpi, only : myid, comm, &
-                          MPI_MODE_WRONLY, MPI_MODE_CREATE, MPI_MODE_UNIQUE_OPEN, MPI_INFO_NULL, &
-                          MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX
-    use prep_system, only : system_parameters, params
-
-    integer, intent( in ) :: nValBands, nConBands, myConBands, myConBandStart, myNK, myKStart, kStride
+    integer, intent( in ) :: ikpt, ispin
+    complex(DP), contiguous, target, intent( in ) :: tmels(:,:)
     integer, intent( inout ) :: ierr
 
-#ifdef MPI_F08
-    type( MPI_DATATYPE ):: fileType
-#else
-    integer :: fileType
-#endif
+    integer, parameter :: maxWriteBytes = 64 * 1024 * 1024
+    complex(DP), allocatable :: writeBuffer(:,:)
+    complex(DP), target :: emptySend(1,1)
+    complex(DP), contiguous, pointer :: sendBuffer(:,:)
+    integer :: counts(odf_nprocPerPool()), displs(odf_nprocPerPool())
+    integer :: nprocPool, poolRank, nValBands, nConBands, bandsPerWrite
+    integer :: firstBand, lastBand, first, last, id
     integer(MPI_OFFSET_KIND) :: offset
-    integer :: fflags, sizeofcomplex, vcBandBlock, vectorStride
-    complex(DP) :: dumz
 
+    nprocPool = odf_nprocPerPool()
+    poolRank = odf_poolID()
+    nValBands = size( tmels, 1 )
+    nConBands = conBandEnd(nprocPool)
+    if( size( tmels, 2 ) .ne. conBandEnd(poolRank+1) - conBandEnd(poolRank) ) then
+      ierr = MPI_ERR_COUNT
+      return
+    endif
+    if( nValBands .eq. 0 .or. nConBands .eq. 0 ) return
 
-    if( myid .eq. 0 ) then
-      open(unit=99, file='tmels.info', form='formatted', status='unknown' )
-      write(99,*) params%brange(2)-params%brange(1)+1, params%brange(3), params%brange(4), params%nkpts, params%nspin
-      close(99)
+    ! Keep the buffer bounded without splitting a conduction-band column.
+    bandsPerWrite = max( 1, maxWriteBytes / (storage_size(emptySend)/8) / nValBands )
+    bandsPerWrite = min( bandsPerWrite, nConBands )
+    if( nprocPool .gt. 1 ) then
+      if( poolRank .eq. 0 ) then
+        allocate( writeBuffer(nValBands, bandsPerWrite), stat=ierr )
+      else
+        ! MPI ignores the receive buffer on nonroots.
+        allocate( writeBuffer(1,1), stat=ierr )
+      endif
+      if( ierr .ne. 0 ) return
+    endif
+
+    ! The native MPI file view expresses offsets in complex elements.
+    offset = ( (int(ispin, MPI_OFFSET_KIND) - 1) * params%nkpts + ikpt - 1 ) * nValBands * nConBands
+    if( poolRank .eq. 0 ) write(6,*) ikpt, offset
+    do firstBand = 1, nConBands, bandsPerWrite
+      lastBand = firstBand - 1 + min( bandsPerWrite, nConBands - firstBand + 1 )
+      if( nprocPool .eq. 1 ) then
+        call tmels_write_block( offset, tmels(:,firstBand:lastBand), ierr )
+      else
+        ! Intersect each rank's columns with this chunk and rebase to the receive buffer.
+        do id = 1, nprocPool
+          first = max( firstBand, conBandEnd(id-1) + 1 )
+          last = min( lastBand, conBandEnd(id) )
+          counts(id) = nValBands * max( 0, last - first + 1 )
+          displs(id) = 0
+          if( counts(id) .gt. 0 ) displs(id) = nValBands * ( first - firstBand )
+        enddo
+
+        id = poolRank + 1
+        sendBuffer => emptySend
+        if( counts(id) .gt. 0 ) then
+          first = max( 1, firstBand - conBandEnd(poolRank) )
+          last = first - 1 + counts(id) / nValBands
+          sendBuffer => tmels(:,first:last)
+        endif
+        call screen_tk_start( "tmels-gather" )
+        call MPI_GATHERV( sendBuffer, counts(id), MPI_DOUBLE_COMPLEX, writeBuffer, counts, displs, &
+                          MPI_DOUBLE_COMPLEX, 0, odf_poolComm(), ierr )
+        call screen_tk_stop( "tmels-gather" )
+        if( ierr .ne. 0 ) return
+        if( poolRank .eq. 0 ) then
+          call tmels_write_block( offset, writeBuffer(:,1:lastBand-firstBand+1), ierr )
+        endif
+      endif
+      if( ierr .ne. 0 ) return
+      offset = offset + int( lastBand - firstBand + 1, MPI_OFFSET_KIND ) * nValBands
+    enddo
+
+  end subroutine tmels_write
+
+  ! Time the payload write separately from assembling its buffer.
+  subroutine tmels_write_block( offset, block, ierr )
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_STATUS_IGNORE, MPI_FILE_WRITE_AT
+    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
+    integer(MPI_OFFSET_KIND), intent( in ) :: offset
+    complex(DP), contiguous, intent( in ) :: block(:,:)
+    integer, intent( inout ) :: ierr
+
+    call screen_tk_start( "tmels-write" )
+    call MPI_FILE_WRITE_AT( tmelsFH, offset, block, size(block), MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
+    call screen_tk_stop( "tmels-write" )
+  end subroutine tmels_write_block
+#endif
+
+  subroutine ocean_tmels_open( ierr )
+    use ocean_mpi, only : myid, root
+#ifdef MPI
+    use ocean_mpi, only : comm, &
+                          MPI_MODE_WRONLY, MPI_MODE_CREATE, MPI_MODE_UNIQUE_OPEN, MPI_INFO_NULL, &
+                          MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX, MPI_ERR_COUNT, MPI_FILE_OPEN, MPI_FILE_SET_VIEW
+    use ocean_dft_files, only : odf_nprocPerPool, odf_getBandsForPoolID, ODF_CONDUCTION
+#endif
+    use prep_system, only : params
+
+    integer, intent( inout ) :: ierr
+
+#ifdef MPI
+    integer :: fflags, id, nprocPool
+#endif
+
+    if( myid .eq. root ) then
+      open( unit=99, file='tmels.info', form='formatted', status='unknown', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      write(99,*,iostat=ierr) params%brange(2)-params%brange(1)+1, params%brange(3), params%brange(4), &
+                             params%nkpts, params%nspin
+      if( ierr .ne. 0 ) return
+      close(99,iostat=ierr)
+      if( ierr .ne. 0 ) return
     endif
 #ifdef MPI
+    nprocPool = odf_nprocPerPool()
+    allocate( conBandEnd(0:nprocPool), stat=ierr )
+    if( ierr .ne. 0 ) return
+    conBandEnd(0) = 0
+    do id = 1, nprocPool
+      conBandEnd(id) = conBandEnd(id-1) + odf_getBandsForPoolID( id-1, ODF_CONDUCTION )
+    enddo
+    if( conBandEnd(nprocPool) .ne. params%brange(4) - params%brange(3) + 1 ) then
+      ierr = MPI_ERR_COUNT
+      return
+    endif
+
     fflags = IOR( MPI_MODE_WRONLY, MPI_MODE_CREATE )
     fflags = IOR( fflags, MPI_MODE_UNIQUE_OPEN )
     call MPI_FILE_OPEN( comm, "ptmels.dat", fflags, MPI_INFO_NULL, tmelsFH, ierr )
     if( ierr .ne. 0 ) return
 
-    vcBandBlock = nValBands * myConBands
-    vectorStride = nValBands * nConBands * kStride
-    write(1000+myid, * ) myNK, vcBandBlock, vectorStride
-!    flush(1000+myid)
-    call MPI_BARRIER( comm, ierr )
-    if( fancyFileView ) then
-      call MPI_TYPE_VECTOR( myNK, vcBandBlock, vectorStride, MPI_DOUBLE_COMPLEX, fileType, ierr )
-      if( ierr .ne. 0 ) return
-      call MPI_TYPE_COMMIT( fileType, ierr )
-      if( ierr .ne. 0 ) return
-    endif
-
-
-    offset = ( myKStart - 1 ) * int( nValBands, MPI_OFFSET_KIND ) * int( nConBands, MPI_OFFSET_KIND )
-    offset = offset + ( myConBandStart - 1 ) * nValBands 
-!    call MPI_SIZEOF( dumz, sizeofcomplex, ierr )
-!    if( ierr .ne. 0 ) return
-    sizeofcomplex = 16
-    offset = offset * int(sizeofcomplex, MPI_OFFSET_KIND )
-    write(1000+myid, * ) 'offset', offset
-!    flush(1000+myid)
-
-    if( fancyFileView ) then
-      call MPI_FILE_SET_VIEW( tmelsFH, offset, MPI_DOUBLE_COMPLEX, fileType, "native", MPI_INFO_NULL, ierr )
-    else
-      offset = 0
-      call MPI_FILE_SET_VIEW( tmelsFH, offset, MPI_DOUBLE_COMPLEX, MPI_DOUBLE_COMPLEX, "native", MPI_INFO_NULL, ierr )
-    endif
-    if( ierr .ne. 0 ) return
-
-    if( fancyFileView ) then
-      call MPI_TYPE_FREE( fileType, ierr )
-    endif
-
+    call MPI_FILE_SET_VIEW( tmelsFH, 0_MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX, MPI_DOUBLE_COMPLEX, &
+                            "native", MPI_INFO_NULL, ierr )
 #else
-    open( file='ptmels', form='unformatted', status='unknown', newunit=fh, access='stream' )
+    open( file='ptmels', form='unformatted', status='unknown', newunit=tmelsFH, access='stream', iostat=ierr )
 #endif
-    
-
+    if( ierr .ne. 0 ) return
     is_init = .true.
   end subroutine ocean_tmels_open
 
   subroutine ocean_tmels_close( ierr )
-    integer, intent( inout ) :: ierr
 #ifdef MPI
+    use ocean_mpi, only : MPI_FILE_CLOSE
+    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
+#endif
+    integer, intent( inout ) :: ierr
+
+#ifdef MPI
+    call screen_tk_start( "tmels-close" )
     call MPI_FILE_CLOSE( tmelsFH, ierr )
+    call screen_tk_stop( "tmels-close" )
+    deallocate( conBandEnd )
 #else
-    close(fh)
+    close( tmelsFH, iostat=ierr )
 #endif
     is_init = .false.
   end subroutine

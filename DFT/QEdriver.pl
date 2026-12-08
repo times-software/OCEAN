@@ -18,29 +18,12 @@ sub QErunNSCF
 {
   my ( $hashRef, $specificHashRef, $shift ) = @_;
 
-#  my $dirname = "k" . $specificHashRef->{'kmesh'}[0] . '_' . $specificHashRef->{'kmesh'}[1] . '_' 
-#              . $specificHashRef->{'kmesh'}[2] . "q" . $specificHashRef->{'kshift'}[0] . '_' 
-#              . $specificHashRef->{'kshift'}[1] . '_'  . $specificHashRef->{'kshift'}[2];
-
-  my $dirname;
-  my $dualKpt = 0;
-  if( $specificHashRef->{'nonzero_q'} && not $specificHashRef->{'split'}) {
-    $dirname = sprintf "ks%i_%i_%iq%.6f_%.6f_%.6f", $specificHashRef->{'kmesh'}[0],
-                    $specificHashRef->{'kmesh'}[1], $specificHashRef->{'kmesh'}[2], 
-                    $specificHashRef->{'kshift'}[0], $specificHashRef->{'kshift'}[1],
-                    $specificHashRef->{'kshift'}[2];
-    $dualKpt = 1;
-  } else {
-    $dirname = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $specificHashRef->{'kmesh'}[0], 
-                    $specificHashRef->{'kmesh'}[1], $specificHashRef->{'kmesh'}[2], 
-                    $specificHashRef->{'kshift'}[0], $specificHashRef->{'kshift'}[1],
-                    $specificHashRef->{'kshift'}[2];
-  }
-
+  my $dualKpt = $specificHashRef->{'nonzero_q'} && !$specificHashRef->{'split'};
+  my $dirname = $specificHashRef->{'directory'} or die "Missing NSCF directory\n";
   print "$dirname\n";
 
   mkdir $dirname unless( -d $dirname );
-  chdir $dirname;
+  chdir $dirname or die "Failed to enter $dirname\n$!";
 
   QEsetupNSCF( $shift );
 
@@ -54,12 +37,14 @@ sub QErunNSCF
   my $calcFlag = 0;
 
   my $kptString;
+  my $umklapp = $specificHashRef->{'umklapp'} = [];
 #  if( $specificHashRef->{'isGamma'} ) 
-  if( $specificHashRef->{'kmesh'}[0] == 1 && $specificHashRef->{'kmesh'}[1] == 1 
+  if( !$dualKpt && $specificHashRef->{'kmesh'}[0] == 1 && $specificHashRef->{'kmesh'}[1] == 1
    && $specificHashRef->{'kmesh'}[2] == 1 && $specificHashRef->{'kshift'}[0] == 0
    && $specificHashRef->{'kshift'}[1] == 0 && $specificHashRef->{'kshift'}[2] == 0 )  
   {
     $kptString = "K_POINTS gamma\n";
+    push @$umklapp, [ 0, 0, 0 ];
     
   }
   else 
@@ -67,7 +52,7 @@ sub QErunNSCF
     my $nk = $specificHashRef->{'kmesh'}[0] * $specificHashRef->{'kmesh'}[1] 
            * $specificHashRef->{'kmesh'}[2];
     $nk *=2  if( $dualKpt );
-    $kptString = "K_POINTS crystal\n  $nk\n" . kptGen( $specificHashRef, $dualKpt );  
+    $kptString = "K_POINTS crystal\n  $nk\n" . kptGen( $specificHashRef, $dualKpt, $umklapp );
   }
 
   # Modify QEprintInput to take two different hashes and a string 
@@ -157,12 +142,8 @@ sub QErunParseEnergies
 { 
   my ( $hashRef, $specificHashRef, $shift ) = @_;
 
-  my $dirname = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $specificHashRef->{'kmesh'}[0],
-                    $specificHashRef->{'kmesh'}[1], $specificHashRef->{'kmesh'}[2], 
-                    $specificHashRef->{'kshift'}[0], $specificHashRef->{'kshift'}[1],
-                    $specificHashRef->{'kshift'}[2];
-  
-  chdir $dirname;
+  my $dirname = $specificHashRef->{'directory'} or die "Missing NSCF directory\n";
+  chdir $dirname or die "Failed to enter $dirname\n$!";
 
   my $errorCode = QEparseEnergies( $hashRef, $specificHashRef );
   
@@ -1347,11 +1328,13 @@ sub QEprintInput
 
 }
 
-#Move this to standalone at some point for re-use with ABINIT
 sub kptGen
 {
-  my ( $hashRef, $dualKpt ) = @_;
+  my ( $hashRef, $dualKpt, $umklapp ) = @_;
 
+  # Match PREP's endpoint convention before folding each component.
+  my $snapTol = 1.0e-12;
+  my $nearest;
   my $kptText = "";
   my @q = ( 0, 0, 0 );
   if( $dualKpt ) {
@@ -1362,30 +1345,47 @@ sub kptGen
 
  
   for( my $x = 0; $x < $hashRef->{'kmesh'}[0]; $x++ ) {
+    my ( $gx, $gx2 ) = ( 0, 0 );
     my $xk = $hashRef->{'kshift'}[0]/$hashRef->{'kmesh'}[0] + $x/$hashRef->{'kmesh'}[0] - $q[0];
-    while( $xk > 1 ) { $xk -= 1.0; }
-    while( $xk < -1 ) { $xk += 1.0; }
+    $nearest = floor( $xk + 0.5 );
+    $xk = $nearest if( abs($xk - $nearest) <= $snapTol );
+    while( $xk < 0 ) { $xk += 1.0; $gx--; }
+    while( $xk >= 1 ) { $xk -= 1.0; $gx++; }
     my $xk2 = $hashRef->{'kshift'}[0]/$hashRef->{'kmesh'}[0] + $x/$hashRef->{'kmesh'}[0];
-    while( $xk2 > 1 ) { $xk2 -= 1.0; }
-    while( $xk2 < -1 ) { $xk2 += 1.0; }
+    $nearest = floor( $xk2 + 0.5 );
+    $xk2 = $nearest if( abs($xk2 - $nearest) <= $snapTol );
+    while( $xk2 < 0 ) { $xk2 += 1.0; $gx2--; }
+    while( $xk2 >= 1 ) { $xk2 -= 1.0; $gx2++; }
     for( my $y = 0; $y < $hashRef->{'kmesh'}[1]; $y++ ) {
+      my ( $gy, $gy2 ) = ( 0, 0 );
       my $yk = $hashRef->{'kshift'}[1]/$hashRef->{'kmesh'}[1] + $y/$hashRef->{'kmesh'}[1] - $q[1];
-      while( $yk > 1 ) { $yk -= 1.0; }
-      while( $yk < -1 ) { $yk += 1.0; }
+      $nearest = floor( $yk + 0.5 );
+      $yk = $nearest if( abs($yk - $nearest) <= $snapTol );
+      while( $yk < 0 ) { $yk += 1.0; $gy--; }
+      while( $yk >= 1 ) { $yk -= 1.0; $gy++; }
       my $yk2 = $hashRef->{'kshift'}[1]/$hashRef->{'kmesh'}[1] + $y/$hashRef->{'kmesh'}[1];
-      while( $yk2 > 1 ) { $yk2 -= 1.0; }
-      while( $yk2 < -1 ) { $yk2 += 1.0; }
+      $nearest = floor( $yk2 + 0.5 );
+      $yk2 = $nearest if( abs($yk2 - $nearest) <= $snapTol );
+      while( $yk2 < 0 ) { $yk2 += 1.0; $gy2--; }
+      while( $yk2 >= 1 ) { $yk2 -= 1.0; $gy2++; }
       for( my $z = 0; $z < $hashRef->{'kmesh'}[2]; $z++ ) {
+        my ( $gz, $gz2 ) = ( 0, 0 );
         my $zk = $hashRef->{'kshift'}[2]/$hashRef->{'kmesh'}[2] + $z/$hashRef->{'kmesh'}[2] - $q[2];
-        while( $zk > 1 ) { $zk -= 1.0; }
-        while( $zk < -1 ) { $zk += 1.0; }
+        $nearest = floor( $zk + 0.5 );
+        $zk = $nearest if( abs($zk - $nearest) <= $snapTol );
+        while( $zk < 0 ) { $zk += 1.0; $gz--; }
+        while( $zk >= 1 ) { $zk -= 1.0; $gz++; }
         my $zk2 = $hashRef->{'kshift'}[2]/$hashRef->{'kmesh'}[2] + $z/$hashRef->{'kmesh'}[2];
-        while( $zk2 > 1 ) { $zk2 -= 1.0; }
-        while( $zk2 < -1 ) { $zk2 += 1.0; }
+        $nearest = floor( $zk2 + 0.5 );
+        $zk2 = $nearest if( abs($zk2 - $nearest) <= $snapTol );
+        while( $zk2 < 0 ) { $zk2 += 1.0; $gz2--; }
+        while( $zk2 >= 1 ) { $zk2 -= 1.0; $gz2++; }
 
-        $kptText .= sprintf "%19.15f  %19.15f  %19.15f  1\n", $xk, $yk, $zk;
+        $kptText .= sprintf "%.17g  %.17g  %.17g  1\n", $xk, $yk, $zk;
+        push @$umklapp, [ $gx, $gy, $gz ] if( defined $umklapp );
         if( $dualKpt ) { 
-          $kptText .= sprintf "%19.15f  %19.15f  %19.15f  1\n", $xk2, $yk2, $zk2;
+          $kptText .= sprintf "%.17g  %.17g  %.17g  1\n", $xk2, $yk2, $zk2;
+          push @$umklapp, [ $gx2, $gy2, $gz2 ] if( defined $umklapp );
         }
       }
     }

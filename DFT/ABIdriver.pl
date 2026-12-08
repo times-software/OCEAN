@@ -16,23 +16,28 @@ sub ABIrunNSCF
 {
   my ( $hashRef, $specificHashRef, $shift ) = @_;
 
-  my $dirname = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $specificHashRef->{'kmesh'}[0],
-                    $specificHashRef->{'kmesh'}[1], $specificHashRef->{'kmesh'}[2],
-                    $specificHashRef->{'kshift'}[0], $specificHashRef->{'kshift'}[1],
-                    $specificHashRef->{'kshift'}[2];
-
+  my $dirname = $specificHashRef->{'directory'} or die "Missing NSCF directory\n";
   print "$dirname\n";
 
   mkdir $dirname unless( -d $dirname );
-  chdir $dirname;
+  chdir $dirname or die "Failed to enter $dirname\n$!";
   
   ABIsetupNSCF();
 
-  my $nk = $specificHashRef->{'kmesh'}[0] * $specificHashRef->{'kmesh'}[1]
-           * $specificHashRef->{'kmesh'}[2];
-  $nk *=2  if( $specificHashRef->{'nonzero_q'} && not $specificHashRef->{'split'});
+  my $dualKpt = $specificHashRef->{'nonzero_q'} && !$specificHashRef->{'split'};
+  my @umklapp;
+  my @kpoints = kptGenAbi( $specificHashRef, $shift, \@umklapp );
+  if( $dualKpt ) {
+    # The WFK reader expects each valence point followed by its conduction point.
+    my @conUmklapp;
+    my @conPoints = kptGenAbi( $specificHashRef, 1, \@conUmklapp );
+    @kpoints = map { $kpoints[$_], $conPoints[$_] } 0 .. $#kpoints;
+    @umklapp = map { $umklapp[$_], $conUmklapp[$_] } 0 .. $#umklapp;
+  }
+  $specificHashRef->{'umklapp'} = \@umklapp;
+  my $nk = scalar @kpoints;
   my $kptString = sprintf "kptopt 0\nnkpt %i\nkpt\n", $nk;
-  $kptString .= kptGenAbi( $specificHashRef, $shift );
+  $kptString .= join '', @kpoints;
 
   open my $input, ">", "nscf.in" or die "Failed to open nscf.in.\n$!";
   open my $files, ">", "nscf.files" or die "Failed to open nscf.files\n$!";
@@ -61,7 +66,7 @@ sub ABIrunNSCF
     return $errorCode;
   }
 
-  $errorCode = ABIbrange( "NSCFx_EIG", $specificHashRef, $hashRef->{'general'}->{'abpad'} );
+  $errorCode = ABIbrange( "NSCFx_EIG", $specificHashRef, $hashRef->{'general'}->{'abpad'}, $nk, $dualKpt );
 
   chdir updir();
 
@@ -131,9 +136,8 @@ sub ABIrunDensity
 
 sub ABIbrange
 {
-  my ($file, $specificHashRef, $pad ) = @_;
+  my ($file, $specificHashRef, $pad, $nkpt, $dualKpt ) = @_;
   
-  my $nkpt = $specificHashRef->{'kmesh'}[0]*$specificHashRef->{'kmesh'}[1]*$specificHashRef->{'kmesh'}[2];
   open IN, "<", $file or die "Failed to open $file\n$!";
   <IN> =~ m/nkpt=\s+(\d+)/ or die "Failed to parse $file\n";
   if( $1 != $nkpt ) {
@@ -151,25 +155,31 @@ sub ABIbrange
       last if ($line =~ m/kpt/ );
       @eig = (@eig, split ' ', $line );
     }
+    # For interleaved points, take valence from k-q and conduction from k.
     if( $k==0 ) {
       $brange[2] = scalar @eig;
       $brange[3] = scalar @eig - $pad;
     }
-    for( my $i = $brange[1]-1; $i < $brange[3]; $i++ ) {
-      if( $eig[$i] < $specificHashRef->{'fermi'} ) {
-        $brange[1] = $i+1;
-      } else { 
-        last; 
+    if( !$dualKpt || $k % 2 == 0 ) {
+      for( my $i = $brange[1]-1; $i < $brange[3]; $i++ ) {
+        if( $eig[$i] < $specificHashRef->{'fermi'} ) {
+          $brange[1] = $i+1;
+        } else {
+          last;
+        }
       }
     }
-    for( my $i = $brange[2]-1; $i >= 0; $i-- ) {
-      if( $eig[$i] > $specificHashRef->{'fermi'} ) {
-        $brange[2] = $i+1;
-      } else {
-        last;
+    if( !$dualKpt || $k % 2 == 1 ) {
+      for( my $i = $brange[2]-1; $i >= 0; $i-- ) {
+        if( $eig[$i] > $specificHashRef->{'fermi'} ) {
+          $brange[2] = $i+1;
+        } else {
+          last;
+        }
       }
     }
   }
+  close IN;
 
   $specificHashRef->{'brange'} = \@brange;
   return 0;
@@ -467,37 +477,49 @@ sub ABIprintInput
 
 sub kptGenAbi
 {
-  my ( $hashRef, $split ) = @_;
-      
-  my $kptText = "";
-  my @q = ( 0, 0, 0 ); 
+  my ( $hashRef, $split, $umklapp ) = @_;
+
+  # Match PREP's endpoint convention before folding each component.
+  my $snapTol = 1.0e-12;
+  my $nearest;
+  my @q = ( 0, 0, 0 );
   if( $hashRef->{'nonzero_q'} && not $split ) {
     $q[0] = $hashRef->{'photon_q'}[0];
     $q[1] = $hashRef->{'photon_q'}[1];
     $q[2] = $hashRef->{'photon_q'}[2];
-  } 
-  
+  }
 
+  my @kpoints;
   for( my $x = 0; $x < $hashRef->{'kmesh'}[0]; $x++ ) {
+    my $gx = 0;
     my $xk = $hashRef->{'kshift'}[0]/$hashRef->{'kmesh'}[0] + $x/$hashRef->{'kmesh'}[0] - $q[0];
-    while( $xk > 1 ) { $xk -= 1.0; }
-    while( $xk < -1 ) { $xk += 1.0; }
+    $nearest = floor( $xk + 0.5 );
+    $xk = $nearest if( abs($xk - $nearest) <= $snapTol );
+    while( $xk < 0 ) { $xk += 1.0; $gx--; }
+    while( $xk >= 1 ) { $xk -= 1.0; $gx++; }
     for( my $y = 0; $y < $hashRef->{'kmesh'}[1]; $y++ ) {
+      my $gy = 0;
       my $yk = $hashRef->{'kshift'}[1]/$hashRef->{'kmesh'}[1] + $y/$hashRef->{'kmesh'}[1] - $q[1];
-      while( $yk > 1 ) { $yk -= 1.0; }
-      while( $yk < -1 ) { $yk += 1.0; }
+      $nearest = floor( $yk + 0.5 );
+      $yk = $nearest if( abs($yk - $nearest) <= $snapTol );
+      while( $yk < 0 ) { $yk += 1.0; $gy--; }
+      while( $yk >= 1 ) { $yk -= 1.0; $gy++; }
       for( my $z = 0; $z < $hashRef->{'kmesh'}[2]; $z++ ) {
+        my $gz = 0;
         my $zk = $hashRef->{'kshift'}[2]/$hashRef->{'kmesh'}[2] + $z/$hashRef->{'kmesh'}[2] - $q[2];
-        while( $zk > 1 ) { $zk -= 1.0; }
-        while( $zk < -1 ) { $zk += 1.0; }
+        $nearest = floor( $zk + 0.5 );
+        $zk = $nearest if( abs($zk - $nearest) <= $snapTol );
+        while( $zk < 0 ) { $zk += 1.0; $gz--; }
+        while( $zk >= 1 ) { $zk -= 1.0; $gz++; }
 
-        $kptText .= sprintf "%19.15f  %19.15f  %19.15f\n", $xk, $yk, $zk;
+        push @kpoints, sprintf "%.17g  %.17g  %.17g\n", $xk, $yk, $zk;
+        push @$umklapp, [ $gx, $gy, $gz ] if( defined $umklapp );
       }
     }
   }
 
 
-  return $kptText;
+  return @kpoints;
 }
 #sub QEparseEnergies {}
 #sub QEparseEnergies62  {}
