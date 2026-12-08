@@ -8,10 +8,22 @@
 ! by John Vinson 06-2019
 !
 !
+#if defined(MPI) && !defined(__OLD_MPI)
+#define TMELS_RMA
+#endif
 module ocean_tmels
   use AI_kinds, only : DP
 #ifdef MPI_F08
-  use ocean_mpi, only : MPI_File
+  use ocean_mpi, only : MPI_File, MPI_Comm
+#ifdef TMELS_RMA
+  use ocean_mpi, only : MPI_Win
+#endif
+#endif
+#ifdef MPI
+  use ocean_mpi, only : MPI_OFFSET_KIND
+#endif
+#ifdef TMELS_RMA
+  use ocean_mpi, only : MPI_ADDRESS_KIND
 #endif
 
   implicit none
@@ -24,7 +36,18 @@ module ocean_tmels
   integer, save :: tmelsFH
 #endif
 #ifdef MPI
+  integer, parameter :: maxWriteBytes = 64 * 1024 * 1024
+  integer, parameter :: elementBytes = storage_size((0.0_DP,0.0_DP))/8
+  logical, save :: singleRoot = .false.
   integer, allocatable, save :: conBandEnd(:)
+#endif
+#ifdef TMELS_RMA
+#ifdef MPI_F08
+  type(MPI_Win), save :: tmelsWin
+#else
+  integer, save :: tmelsWin
+#endif
+  complex(DP), contiguous, pointer, asynchronous, save :: rootTmels(:,:) => null()
 #endif
 
   public :: ocean_tmels_open, ocean_tmels_close, ocean_tmels_calc, ocean_tmels_legacy
@@ -37,7 +60,7 @@ module ocean_tmels
     complex(DP), intent( in ) :: ValUofG(:,:), conUofG(:,:)
     integer, intent(inout) :: ierr
 
-    complex(DP), allocatable :: tmels(:,:)
+    complex(DP), allocatable, asynchronous :: tmels(:,:)
     integer, allocatable :: gVecMap(:)
     integer :: i, j, k, nGV, nGC, nValBands, nConBands
 
@@ -100,19 +123,18 @@ module ocean_tmels
   end subroutine ocean_tmels_calc
 
 #ifdef MPI
-  ! Gather consecutive conduction-band columns within each pool before its root writes them.
+  ! Gather consecutive conduction-band columns within each pool before submitting them.
   subroutine tmels_write( ikpt, ispin, tmels, ierr )
     use ocean_dft_files, only : odf_nprocPerPool, odf_poolID, odf_poolComm
-    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_GATHERV, MPI_ERR_COUNT
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_GATHERV, MPI_ERR_COUNT
     use prep_system, only : params
     use screen_timekeeper, only : screen_tk_start, screen_tk_stop
 
     integer, intent( in ) :: ikpt, ispin
-    complex(DP), contiguous, target, intent( in ) :: tmels(:,:)
+    complex(DP), contiguous, target, asynchronous, intent( inout ) :: tmels(:,:)
     integer, intent( inout ) :: ierr
 
-    integer, parameter :: maxWriteBytes = 64 * 1024 * 1024
-    complex(DP), allocatable :: writeBuffer(:,:)
+    complex(DP), allocatable, asynchronous :: writeBuffer(:,:)
     complex(DP), target :: emptySend(1,1)
     complex(DP), contiguous, pointer :: sendBuffer(:,:)
     integer :: counts(odf_nprocPerPool()), displs(odf_nprocPerPool())
@@ -131,7 +153,7 @@ module ocean_tmels
     if( nValBands .eq. 0 .or. nConBands .eq. 0 ) return
 
     ! Keep the buffer bounded without splitting a conduction-band column.
-    bandsPerWrite = max( 1, maxWriteBytes / (storage_size(emptySend)/8) / nValBands )
+    bandsPerWrite = max( 1, maxWriteBytes / elementBytes / nValBands )
     bandsPerWrite = min( bandsPerWrite, nConBands )
     if( nprocPool .gt. 1 ) then
       if( poolRank .eq. 0 ) then
@@ -149,7 +171,7 @@ module ocean_tmels
     do firstBand = 1, nConBands, bandsPerWrite
       lastBand = firstBand - 1 + min( bandsPerWrite, nConBands - firstBand + 1 )
       if( nprocPool .eq. 1 ) then
-        call tmels_write_block( offset, tmels(:,firstBand:lastBand), ierr )
+        call tmels_write_block( offset, tmels(:,firstBand:lastBand), singleRoot, ierr )
       else
         ! Intersect each rank's columns with this chunk and rebase to the receive buffer.
         do id = 1, nprocPool
@@ -173,7 +195,7 @@ module ocean_tmels
         call screen_tk_stop( "tmels-gather" )
         if( ierr .ne. 0 ) return
         if( poolRank .eq. 0 ) then
-          call tmels_write_block( offset, writeBuffer(:,1:lastBand-firstBand+1), ierr )
+          call tmels_write_block( offset, writeBuffer(:,1:lastBand-firstBand+1), singleRoot, ierr )
         endif
       endif
       if( ierr .ne. 0 ) return
@@ -182,34 +204,231 @@ module ocean_tmels
 
   end subroutine tmels_write
 
-  ! Time the payload write separately from assembling its buffer.
-  subroutine tmels_write_block( offset, block, ierr )
-    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_STATUS_IGNORE, MPI_FILE_WRITE_AT
+  ! Either write a pool's chunk or deliver it to the same offset on rank zero.
+  subroutine tmels_write_block( offset, block, toWindow, ierr, written )
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, MPI_FILE_WRITE_AT, MPI_GET_COUNT
+#ifdef MPI_F08
+    use ocean_mpi, only : MPI_Status
+#else
+    use ocean_mpi, only : MPI_STATUS_SIZE
+#endif
+#ifdef TMELS_RMA
+    use ocean_mpi, only : root, MPI_PUT, MPI_WIN_FLUSH_LOCAL, MPI_F_SYNC_REG, &
+                          MPI_ASYNC_PROTECTS_NONBLOCKING
+#endif
     use screen_timekeeper, only : screen_tk_start, screen_tk_stop
     integer(MPI_OFFSET_KIND), intent( in ) :: offset
-    complex(DP), contiguous, intent( in ) :: block(:,:)
+    complex(DP), contiguous, asynchronous, intent( inout ) :: block(:,:)
+    logical, intent( in ) :: toWindow
+    integer, intent( inout ) :: ierr
+    integer, intent( out ), optional :: written
+#ifdef MPI_F08
+    type(MPI_Status) :: status
+#else
+    integer :: status(MPI_STATUS_SIZE)
+#endif
+
+#ifdef TMELS_RMA
+    if( toWindow ) then
+      call screen_tk_start( "tmels-rma" )
+      call MPI_PUT( block, size(block), MPI_DOUBLE_COMPLEX, root, int(offset,MPI_ADDRESS_KIND), &
+                    size(block), MPI_DOUBLE_COMPLEX, tmelsWin, ierr )
+      if( ierr .eq. 0 ) call MPI_WIN_FLUSH_LOCAL( root, tmelsWin, ierr )
+      if( .not. MPI_ASYNC_PROTECTS_NONBLOCKING ) call MPI_F_SYNC_REG( block )
+      call screen_tk_stop( "tmels-rma" )
+      return
+    endif
+#endif
+    call screen_tk_start( "tmels-write" )
+    if( present( written ) ) then
+      call MPI_FILE_WRITE_AT( tmelsFH, offset, block, size(block), MPI_DOUBLE_COMPLEX, status, ierr )
+    else
+      call MPI_FILE_WRITE_AT( tmelsFH, offset, block, size(block), MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
+    endif
+    call screen_tk_stop( "tmels-write" )
+    if( present( written ) ) then
+      if( ierr .eq. 0 ) call MPI_GET_COUNT( status, MPI_DOUBLE_COMPLEX, written, ierr )
+      if( ierr .ne. 0 ) written = -1
+    endif
+  end subroutine tmels_write_block
+
+#ifdef TMELS_RMA
+  ! Allocate MPI-owned memory only on rank zero for the complete matrix.
+  subroutine tmels_open_window( ierr )
+    use iso_c_binding, only : c_ptr, c_f_pointer
+    use ocean_mpi, only : comm, myid, root, MPI_INFO_NULL, MPI_ERR_COUNT, MPI_ERRORS_RETURN, &
+                          MPI_WIN_ALLOCATE, MPI_WIN_SET_ERRHANDLER, MPI_WIN_LOCK, MPI_LOCK_SHARED
+    use ocean_dft_files, only : odf_poolID
+    use prep_system, only : params
     integer, intent( inout ) :: ierr
 
-    call screen_tk_start( "tmels-write" )
-    call MPI_FILE_WRITE_AT( tmelsFH, offset, block, size(block), MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-    call screen_tk_stop( "tmels-write" )
-  end subroutine tmels_write_block
+    integer, parameter :: sizeKind = selected_int_kind( max( range(0_MPI_ADDRESS_KIND), range(0_MPI_OFFSET_KIND) ) )
+    integer(sizeKind), parameter :: byteLimit = min( int(huge(0_MPI_ADDRESS_KIND),sizeKind), &
+                                                     int(huge(0_MPI_OFFSET_KIND),sizeKind) )
+    integer(sizeKind) :: dims(4), bytes
+    integer(MPI_ADDRESS_KIND) :: localBytes
+    type(c_ptr) :: base
+    integer :: i
+
+    dims = [ int(params%brange(2),sizeKind) - params%brange(1) + 1, &
+             int(params%brange(4),sizeKind) - params%brange(3) + 1, &
+             int(params%nkpts,sizeKind), int(params%nspin,sizeKind) ]
+    bytes = elementBytes
+    do i = 1, size(dims)
+      if( dims(i) .le. 0 ) exit
+      if( bytes .gt. byteLimit / dims(i) ) exit
+      bytes = bytes * dims(i)
+    enddo
+    if( i .le. size(dims) .or. dims(1) .gt. huge(0) .or. dims(2) .gt. huge(0) ) then
+      if( myid .eq. root ) write(6,*) 'Single-root ptmels: invalid or unrepresentable matrix dimensions', dims
+      ierr = MPI_ERR_COUNT
+      return
+    endif
+    localBytes = 0
+    if( myid .eq. root ) then
+      localBytes = int(bytes,MPI_ADDRESS_KIND)
+      write(6,'(a,i0,a)') 'Single-root ptmels window requires ', bytes, ' bytes on rank zero'
+      flush(6)
+    endif
+    call MPI_WIN_ALLOCATE( localBytes, elementBytes, MPI_INFO_NULL, comm, base, tmelsWin, ierr )
+    if( ierr .ne. 0 ) then
+      write(6,*) 'Single-root ptmels: MPI_WIN_ALLOCATE failed', ierr
+      return
+    endif
+    call MPI_WIN_SET_ERRHANDLER( tmelsWin, MPI_ERRORS_RETURN, ierr )
+    if( ierr .ne. 0 ) return
+    if( myid .eq. root ) call c_f_pointer( base, rootTmels, [ dims(1), product(dims(2:)) ] )
+    if( odf_poolID() .eq. 0 .or. myid .eq. root ) call MPI_WIN_LOCK( MPI_LOCK_SHARED, root, 0, tmelsWin, ierr )
+  end subroutine tmels_open_window
+#endif
+
+  ! Open the same native complex file view on either the PREP or the root communicator.
+  subroutine tmels_open_file( fileComm, ierr )
+    use ocean_mpi, only : MPI_MODE_WRONLY, MPI_MODE_CREATE, MPI_MODE_UNIQUE_OPEN, MPI_INFO_NULL, &
+                          MPI_DOUBLE_COMPLEX, MPI_FILE_OPEN, MPI_FILE_SET_VIEW
+#ifdef MPI_F08
+    type(MPI_Comm), intent( in ) :: fileComm
+#else
+    integer, intent( in ) :: fileComm
+#endif
+    integer, intent( inout ) :: ierr
+    integer :: fflags, closeError
+
+    fflags = IOR( MPI_MODE_WRONLY, MPI_MODE_CREATE )
+    fflags = IOR( fflags, MPI_MODE_UNIQUE_OPEN )
+    call MPI_FILE_OPEN( fileComm, "ptmels.dat", fflags, MPI_INFO_NULL, tmelsFH, ierr )
+    if( ierr .ne. 0 ) return
+    call MPI_FILE_SET_VIEW( tmelsFH, 0_MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX, MPI_DOUBLE_COMPLEX, &
+                            "native", MPI_INFO_NULL, ierr )
+    if( ierr .ne. 0 .and. singleRoot ) call tmels_close_file( closeError )
+  end subroutine tmels_open_file
+
+#ifdef TMELS_RMA
+  ! Drain the receive window to a native file, bounding each MPI count.
+  subroutine tmels_write_root( ierr )
+    use ocean_mpi, only : MPI_COMM_SELF, MPI_FILE_SET_SIZE
+    integer, intent( inout ) :: ierr
+    integer :: nValBands, bandsPerWrite, closeError, written
+    integer(MPI_ADDRESS_KIND) :: first, last, ncols
+    integer(MPI_OFFSET_KIND) :: elements
+
+    call tmels_open_file( MPI_COMM_SELF, ierr )
+    if( ierr .ne. 0 ) return
+    elements = size(rootTmels,kind=MPI_OFFSET_KIND)
+    call MPI_FILE_SET_SIZE( tmelsFH, elements*elementBytes, ierr )
+    written = -1
+    if( ierr .eq. 0 .and. elements .le. huge(written) ) then
+      call tmels_write_block( 0_MPI_OFFSET_KIND, rootTmels, .false., ierr, written )
+    endif
+    ! Chunk the write if the count is too large or MPI reports a short write.
+    if( ierr .eq. 0 .and. written .ne. elements ) then
+      nValBands = size(rootTmels,1)
+      ncols = size(rootTmels,2,kind=MPI_ADDRESS_KIND)
+      bandsPerWrite = max( 1, maxWriteBytes / elementBytes / nValBands )
+      do first = 1, ncols, int(bandsPerWrite,MPI_ADDRESS_KIND)
+        last = min( ncols, first + bandsPerWrite - 1 )
+        call tmels_write_block( int(first-1,MPI_OFFSET_KIND)*nValBands, rootTmels(:,first:last), .false., ierr )
+        if( ierr .ne. 0 ) exit
+      enddo
+    endif
+    call tmels_close_file( closeError )
+    if( ierr .eq. 0 ) ierr = closeError
+  end subroutine tmels_write_root
+
+  ! Complete incoming puts before reading the target, including on separate-memory windows.
+  subroutine tmels_close_window( ierr )
+    use ocean_mpi, only : comm, myid, root, MPI_INTEGER, MPI_WIN_FLUSH, MPI_BARRIER, MPI_WIN_SYNC, &
+                          MPI_WIN_UNLOCK, MPI_WIN_FREE, MPI_BCAST, MPI_F_SYNC_REG, MPI_ASYNC_PROTECTS_NONBLOCKING
+    use ocean_dft_files, only : odf_poolID
+    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
+    integer, intent( inout ) :: ierr
+    integer :: writeError
+
+    call screen_tk_start( "tmels-rma-sync" )
+    ! Unlock completes the remote puts. Rank zero keeps its lock through MPI_WIN_SYNC.
+    if( myid .eq. root ) then
+      call MPI_WIN_FLUSH( root, tmelsWin, ierr )
+    else if( odf_poolID() .eq. 0 ) then
+      call MPI_WIN_UNLOCK( root, tmelsWin, ierr )
+    endif
+    if( ierr .ne. 0 ) return
+    call MPI_BARRIER( comm, ierr )
+    if( ierr .ne. 0 ) return
+    if( myid .eq. root ) then
+      call MPI_WIN_SYNC( tmelsWin, ierr )
+      if( ierr .ne. 0 ) return
+      if( .not. MPI_ASYNC_PROTECTS_NONBLOCKING ) call MPI_F_SYNC_REG( rootTmels )
+      call MPI_WIN_UNLOCK( root, tmelsWin, ierr )
+    endif
+    call screen_tk_stop( "tmels-rma-sync" )
+    if( ierr .ne. 0 ) return
+
+    writeError = 0
+    if( myid .eq. root ) call tmels_write_root( writeError )
+    call MPI_WIN_FREE( tmelsWin, ierr )
+    nullify( rootTmels )
+    if( ierr .ne. 0 ) return
+    call MPI_BCAST( writeError, 1, MPI_INTEGER, root, comm, ierr )
+    if( ierr .eq. 0 ) ierr = writeError
+  end subroutine tmels_close_window
+#endif
+
+  ! Time file close independently of both data movement and writes.
+  subroutine tmels_close_file( ierr )
+    use ocean_mpi, only : MPI_FILE_CLOSE
+    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
+    integer, intent( out ) :: ierr
+
+    call screen_tk_start( "tmels-close" )
+    call MPI_FILE_CLOSE( tmelsFH, ierr )
+    call screen_tk_stop( "tmels-close" )
+  end subroutine tmels_close_file
 #endif
 
   subroutine ocean_tmels_open( ierr )
     use ocean_mpi, only : myid, root
 #ifdef MPI
-    use ocean_mpi, only : comm, &
-                          MPI_MODE_WRONLY, MPI_MODE_CREATE, MPI_MODE_UNIQUE_OPEN, MPI_INFO_NULL, &
-                          MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX, MPI_ERR_COUNT, MPI_FILE_OPEN, MPI_FILE_SET_VIEW
+    use ocean_mpi, only : comm, nproc, MPI_ERR_COUNT, MPI_ERR_OTHER
     use ocean_dft_files, only : odf_nprocPerPool, odf_getBandsForPoolID, ODF_CONDUCTION
 #endif
-    use prep_system, only : params
+    use prep_system, only : params, calcParams
 
     integer, intent( inout ) :: ierr
 
 #ifdef MPI
-    integer :: fflags, id, nprocPool
+    integer :: id, nprocPool
+
+    singleRoot = calcParams%tmelsSingleRoot .and. nproc .gt. 1
+    if( singleRoot ) then
+#ifdef TMELS_RMA
+      call tmels_open_window( ierr )
+      if( ierr .ne. 0 ) return
+#else
+      if( myid .eq. root ) write(6,*) 'Single-root ptmels requires MPI-3 module bindings'
+      ierr = MPI_ERR_OTHER
+      return
+#endif
+    endif
 #endif
 
     if( myid .eq. root ) then
@@ -234,13 +453,7 @@ module ocean_tmels
       return
     endif
 
-    fflags = IOR( MPI_MODE_WRONLY, MPI_MODE_CREATE )
-    fflags = IOR( fflags, MPI_MODE_UNIQUE_OPEN )
-    call MPI_FILE_OPEN( comm, "ptmels.dat", fflags, MPI_INFO_NULL, tmelsFH, ierr )
-    if( ierr .ne. 0 ) return
-
-    call MPI_FILE_SET_VIEW( tmelsFH, 0_MPI_OFFSET_KIND, MPI_DOUBLE_COMPLEX, MPI_DOUBLE_COMPLEX, &
-                            "native", MPI_INFO_NULL, ierr )
+    if( .not. singleRoot ) call tmels_open_file( comm, ierr )
 #else
     open( file='ptmels', form='unformatted', status='unknown', newunit=tmelsFH, access='stream', iostat=ierr )
 #endif
@@ -249,16 +462,16 @@ module ocean_tmels
   end subroutine ocean_tmels_open
 
   subroutine ocean_tmels_close( ierr )
-#ifdef MPI
-    use ocean_mpi, only : MPI_FILE_CLOSE
-    use screen_timekeeper, only : screen_tk_start, screen_tk_stop
-#endif
     integer, intent( inout ) :: ierr
 
 #ifdef MPI
-    call screen_tk_start( "tmels-close" )
-    call MPI_FILE_CLOSE( tmelsFH, ierr )
-    call screen_tk_stop( "tmels-close" )
+    if( .not. singleRoot ) then
+      call tmels_close_file( ierr )
+#ifdef TMELS_RMA
+    else
+      call tmels_close_window( ierr )
+#endif
+    endif
     deallocate( conBandEnd )
 #else
     close( tmelsFH, iostat=ierr )

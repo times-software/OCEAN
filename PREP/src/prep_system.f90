@@ -49,6 +49,7 @@ module prep_system
 
     ! Need to standardize these and then acccess them from the other routines
     logical :: makeTmels
+    logical :: tmelsSingleRoot
     logical :: makeU2
     logical :: makeCKS
 
@@ -172,10 +173,17 @@ module prep_system
     integer, intent( inout ) :: ierr
     !
     integer :: nCKS
+#ifdef MPI
+    logical :: tmelsFlags(2)
+#endif
     if( nproc .eq. 1 ) return
 #ifdef MPI
-    call MPI_BCAST( calcParams%makeTmels, 1, MPI_LOGICAL, root, comm, ierr )
+    ! Both transition-matrix options come from the same input file.
+    if( myid .eq. root ) tmelsFlags = [ calcParams%makeTmels, calcParams%tmelsSingleRoot ]
+    call MPI_BCAST( tmelsFlags, 2, MPI_LOGICAL, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
+    calcParams%makeTmels = tmelsFlags(1)
+    calcParams%tmelsSingleRoot = tmelsFlags(2)
 
     call MPI_BCAST( calcParams%makeU2, 1, MPI_LOGICAL, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
@@ -337,21 +345,33 @@ module prep_system
 
   ! NOT MPI SAFE ( in so much as it will let every process hit the filesystem )
   subroutine load_calcParams( psys_, ierr )
+    use iso_fortran_env, only : iostat_end
     type( physical_system ), intent( in ) :: psys_
     integer, intent( inout ) :: ierr
 
-    integer :: nCKS, i, elnum
+    integer :: nCKS, i, elnum, closeError
     character(len=2) :: elname
     character(len=64) :: prefix, workDir
     logical :: ex
 
+    calcParams%makeTmels = .true.
+    calcParams%tmelsSingleRoot = .false.
     inquire( file='prep.tmels', exist=ex )
     if( ex ) then
-      open( unit=99, file='prep.tmels', form='formatted', status='old' )
-      read( 99, * ) calcParams%makeTmels
-      close( 99 )
-    else
-      calcParams%makeTmels = .true.
+      open( unit=99, file='prep.tmels', form='formatted', status='old', IOSTAT=ierr )
+      if( ierr .ne. 0 ) return
+      read( 99, *, IOSTAT=ierr ) calcParams%makeTmels
+      if( ierr .eq. 0 ) then
+        ! The optional second line selects the single-root writer for direct PREP runs.
+        read( 99, *, IOSTAT=ierr ) calcParams%tmelsSingleRoot
+        if( ierr .eq. iostat_end ) ierr = 0
+      endif
+      close( 99, IOSTAT=closeError )
+      if( ierr .eq. 0 ) ierr = closeError
+      if( ierr .ne. 0 ) then
+        write(6,*) 'FATAL ERROR: Invalid prep.tmels', ierr
+        return
+      endif
     endif
 
     inquire( file='prep.u2', exist=ex )
