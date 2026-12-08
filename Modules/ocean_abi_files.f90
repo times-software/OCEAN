@@ -710,7 +710,7 @@ module ocean_abi_files
 
 
 ! At the moment we aren't parsing the header of the second WFK file if the run was split valence/conduction for kshifted
-  subroutine abi_read_init( comm, isGamma, isFullStorage, ierr )
+  subroutine abi_read_init( comm, isGamma, isFullStorage, ierr, shifted )
     use ai_kinds, only : sizeChar
     use ocean_mpi, only : MPI_INTEGER, MPI_CHARACTER, MPI_LOGICAL, MPI_DOUBLE_PRECISION, &
                           MPI_MODE_RDONLY, MPI_INFO_NULL, MPI_COMM_WORLD, MPI_STATUS_IGNORE, &
@@ -722,6 +722,7 @@ module ocean_abi_files
 #endif
     logical, intent( out ) :: isGamma, isFullStorage
     integer, intent( inout ) :: ierr
+    logical, intent( in ), optional :: shifted
 
     character(len=132) :: filnam
     integer :: ierr_
@@ -743,7 +744,7 @@ module ocean_abi_files
     call MPI_COMM_RANK( inter_comm, inter_myid, ierr )
     if( ierr .ne. 0 ) return 
 
-    call load_ocean_inputs( ierr )
+    call load_ocean_inputs( ierr, shifted )
     if( ierr .ne. 0 ) return
 
     call allocate_global_arrays( ierr )
@@ -1139,13 +1140,14 @@ module ocean_abi_files
 
   end subroutine parseHeader
 
-  subroutine load_ocean_inputs( ierr )
+  subroutine load_ocean_inputs( ierr, shifted )
     use ocean_mpi, only : MPI_INTEGER, MPI_LOGICAL, MPI_CHARACTER
     integer, intent( inout ) :: ierr
+    logical, intent( in ), optional :: shifted
 
     real(dp) :: qinb(3)
     logical :: ex
-    real(DP), parameter :: tol = 0.0000001_DP
+    real(DP), parameter :: tol = 0.0000000001_DP  ! Match checkQ in Common/defaults.pl.
 
     if( inter_myid .eq. inter_root ) then
 !      open( unit=99, file='prefix', form='formatted', status='old' )
@@ -1188,6 +1190,7 @@ module ocean_abi_files
       close(99, iostat=ierr )
       if( ierr .ne. 0 ) return
 
+      is_shift = .false.
       inquire( file='qinunitsofbvectors.ipt', exist=ex )
       if( ex ) then
         open( unit=99, file='qinunitsofbvectors.ipt', form='formatted', status='old', iostat=ierr )
@@ -1196,12 +1199,11 @@ module ocean_abi_files
         if( ierr .ne. 0 ) return
         close( 99, iostat=ierr )
         if( ierr .ne. 0 ) return
-        if( abs( qinb(1) ) + abs( qinb(2) ) + abs( qinb(3) ) > tol ) is_shift = .true.
-      else
-        is_shift = .false.
+        is_shift = sum( abs(qinb) ) .ge. tol
       endif
 
   
+      if( present( shifted ) ) is_shift = shifted
       is_split = .false.
       if( is_shift ) then
         inquire( file='dft.split', exist=ex )

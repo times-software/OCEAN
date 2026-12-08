@@ -650,7 +650,7 @@ module ocean_dft_files
 
   end subroutine 
 
-  subroutine odf_init( myid, root, comm, ierr )
+  subroutine odf_init( myid, root, comm, ierr, shifted )
     use ocean_legacy_files, only : olf_read_init
     use ocean_qe54_files, only : qe54_read_init
     use ocean_qe62_files, only : qe62_read_init
@@ -663,6 +663,7 @@ module ocean_dft_files
     integer, intent( in ) :: comm
 #endif
     integer, intent( inout ) :: ierr
+    logical, intent( in ), optional :: shifted
     logical :: ex
     character(len=6) :: stringFlavor
     !
@@ -704,15 +705,15 @@ module ocean_dft_files
 
       case( QE54_FLAVOR )
   
-        call qe54_read_init( comm, isGamma, isFullStorage, ierr )
+        call qe54_read_init( comm, isGamma, isFullStorage, ierr, shifted )
 
       case( QE62_FLAVOR )
 
-        call qe62_read_init( comm, isGamma, isFullStorage, ierr )
+        call qe62_read_init( comm, isGamma, isFullStorage, ierr, shifted )
 
       case( ABINIT_FLAVOR )
   
-        call abi_read_init( comm, isGamma, isFullStorage, ierr )
+        call abi_read_init( comm, isGamma, isFullStorage, ierr, shifted )
         
       case default
         ierr = 1

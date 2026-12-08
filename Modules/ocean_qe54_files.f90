@@ -609,7 +609,7 @@ module ocean_qe54_files
   end subroutine qe54_clean
 
   ! Read the universal little files
-  subroutine qe54_read_init( comm, isGamma, isFullStorage, ierr )
+  subroutine qe54_read_init( comm, isGamma, isFullStorage, ierr, shifted )
     use ocean_mpi, only : MPI_INTEGER, MPI_CHARACTER, MPI_LOGICAL
 #ifdef MPI_F08
     type( MPI_COMM ), intent( in ) :: comm
@@ -618,6 +618,7 @@ module ocean_qe54_files
 #endif
     logical, intent( out ) :: isGamma, isFullStorage
     integer, intent( inout ) :: ierr
+    logical, intent( in ), optional :: shifted
     !
     logical :: ex
     character(len=128) :: tmp
@@ -704,6 +705,7 @@ module ocean_qe54_files
         is_shift = .false.
       endif
 
+      if( present( shifted ) ) is_shift = shifted
       is_split = .false.
       if( is_shift ) then 
         inquire( file='dft.split', exist=ex )
