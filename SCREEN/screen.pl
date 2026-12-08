@@ -227,7 +227,7 @@ if( -e $dataFile )
                   $newScreenData->{'screen'}, \@screenList );
 
   copyAndCompare( $newScreenData->{'screen'}, $dftData->{'screen'}, $screenData->{'screen'},
-                  $newScreenData->{'screen'}, [ 'hash', 'isGamma', 'brange' ] );
+                  $newScreenData->{'screen'}, [ 'hash', 'isGamma', 'brange', 'directories' ] );
   copyAndCompare( $newScreenData->{'screen'}, $commonOceanData->{'calc'},  $screenData->{'screen'},
                   $newScreenData->{'screen'}, [ 'edges' ] ) ;
   copyAndCompare( $newScreenData->{'screen'}, $dftData->{'scf'}, $screenData->{'screen'},
@@ -739,11 +739,7 @@ sub prepWvfn
 {
   my ($screenHash, $genHash ) = @_;
 
-  my $dirname = sprintf "k%i_%i_%iq%f_%f_%f", $screenHash->{'kmesh'}[0], $screenHash->{'kmesh'}[1],
-                $screenHash->{'kmesh'}[2], $screenHash->{'kshift'}[0],
-                $screenHash->{'kshift'}[1], $screenHash->{'kshift'}[2];
-
-  $dirname = catdir( updir(), "DFT", $dirname );
+  my $dirname = catdir( updir(), "DFT", $screenHash->{'directories'}[0] );
 
   if( $genHash->{'program'} eq 'qe' )
   {
