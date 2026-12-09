@@ -1,6 +1,8 @@
-control 0
+dft qe
+
 screen.augment .false.
-#core 4
+para_prefix{ srun -n 64 }
+
 nkpt {12 12 12 }
 screen.nkpt{ 4 4 4 }
 ngkpt{ 8 8 8 }
@@ -19,8 +21,8 @@ rprim {
 ntypat 2 
 znucl { 5 7 }
 ppdir {'../'}
-pp_list{ b.fhi 
-         07-n.lda.fhi }
+pp_list{ b.fhi.UPF
+         07-n.lda.fhi.UPF }
 natom 2 
 typat { 1 2  }
 xred {  
@@ -49,3 +51,6 @@ cnbse.rad{ 5.0 }
 #Scaling Factor
 scfac 0.85
 cnbse.broaden 0.19
+# Below are included to match old behavior, but are *not* recommended
+screen.grid.rmode uniform
+screen.grid.ang 5
