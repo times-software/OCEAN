@@ -277,26 +277,17 @@ for( my $i = 0; $i < $niter; $i ++ ) {
     }
     printf "%.6f  %.6f  %.6f", $nscf_InitialList[$i]->{'kshift'}[0], 
                               $nscf_InitialList[$i]->{'kshift'}[1], $nscf_InitialList[$i]->{'kshift'}[2];
-    shiftKpointsByPhoton( $nscf_InitialList[$i], $newDftData->{'bse'}->{'photon_q'} );
+    $newDftData->{'bse'}->{'valence_origin_shift'} =
+      shiftKpointsByPhoton( $nscf_InitialList[$i], $newDftData->{'bse'}->{'photon_q'} );
     printf "  %.6f  %.6f  %.6f\n", $nscf_InitialList[$i]->{'kshift'}[0], 
                               $nscf_InitialList[$i]->{'kshift'}[1], $nscf_InitialList[$i]->{'kshift'}[2];
   }
-  my $dirname;
   if( $nosplit ) {
     $nscf_InitialList[$i]->{'nonzero_q'} = JSON::PP::true;
     $nscf_InitialList[$i]->{'photon_q'} = $newDftData->{'bse'}->{'photon_q'};
-    $dirname = sprintf "ks%i_%i_%iq%.6f_%.6f_%.6f", $nscf_InitialList[$i]->{'kmesh'}[0],
-                    $nscf_InitialList[$i]->{'kmesh'}[1], $nscf_InitialList[$i]->{'kmesh'}[2],
-                    $nscf_InitialList[$i]->{'kshift'}[0], $nscf_InitialList[$i]->{'kshift'}[1],
-                    $nscf_InitialList[$i]->{'kshift'}[2];
   } else {
     $nscf_InitialList[$i]->{'nonzero_q'} = JSON::PP::false;
-    $dirname = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $nscf_InitialList[$i]->{'kmesh'}[0],
-                    $nscf_InitialList[$i]->{'kmesh'}[1], $nscf_InitialList[$i]->{'kmesh'}[2],
-                    $nscf_InitialList[$i]->{'kshift'}[0], $nscf_InitialList[$i]->{'kshift'}[1],
-                    $nscf_InitialList[$i]->{'kshift'}[2];
   }
-  push @{$newDftData->{'bse'}->{'directories'}}, $dirname;
   checkSetGamma( $nscf_InitialList[$i] );
 }
 $newDftData->{'bse'}->{'brange'} = [ 0, 0, 0, $commonOceanData->{'bse'}->{'nbands'} ];
@@ -310,11 +301,6 @@ unless( $commonOceanData->{'calc'}->{'mode'} eq 'val' && ! ( $commonOceanData->{
   copyNoCompare( $nscf_InitialList[$i], $commonOceanData->{'dft'}->{'screen'}, \@bseList );
   @bseList = ( "kmesh", "kshift", "nbands" );
   copyNoCompare( $nscf_InitialList[$i], $commonOceanData->{'screen'}, \@bseList );
-  my $dirname = sprintf "k%i_%i_%iq%.6f_%.6f_%.6f", $nscf_InitialList[$i]->{'kmesh'}[0],
-                    $nscf_InitialList[$i]->{'kmesh'}[1], $nscf_InitialList[$i]->{'kmesh'}[2],
-                    $nscf_InitialList[$i]->{'kshift'}[0], $nscf_InitialList[$i]->{'kshift'}[1],
-                    $nscf_InitialList[$i]->{'kshift'}[2];
-  $newDftData->{'screen'}->{'directories'} = [ $dirname ];
   $newDftData->{'screen'}->{'enable'} = JSON::PP::true;
   $newDftData->{'screen'}->{'brange'} = [ 0, 0, 0, $commonOceanData->{'screen'}->{'nbands'} ];
   checkSetGamma( $nscf_InitialList[$i] );
@@ -324,19 +310,36 @@ unless( $commonOceanData->{'calc'}->{'mode'} eq 'val' && ! ( $commonOceanData->{
 }
 
 my $nscf_TodoList = {};
-foreach my $hashRef (@nscf_InitialList) {
-  my $dirname = sprintf "%i_%i_%iq%.6f_%.6f_%.6f", $hashRef->{'kmesh'}[0],
+my %nscfGrids;
+foreach my $dirname (keys %{$newDftData->{'znscf'}}) {
+  $nscfGrids{$dirname} = $newDftData->{'znscf'}->{$dirname}->{'grid'};
+}
+for( my $i = 0; $i < scalar @nscf_InitialList; $i++ ) {
+  my $hashRef = $nscf_InitialList[$i];
+  my $prefix = $hashRef->{'nonzero_q'} ? 'ks' : 'k';
+  my $base = sprintf "%s%i_%i_%iq%.6f_%.6f_%.6f", $prefix, $hashRef->{'kmesh'}[0],
                     $hashRef->{'kmesh'}[1], $hashRef->{'kmesh'}[2],
                     $hashRef->{'kshift'}[0], $hashRef->{'kshift'}[1],
                     $hashRef->{'kshift'}[2];
-  if( $hashRef->{'nonzero_q'} ) {
-    $dirname = 'ks' . $dirname;
-  } else {
-    $dirname = 'k' . $dirname;
+
+  # Distinct grids can have the same rounded directory name.
+  my @grid = @{$hashRef->{'kshift'}};
+  push @grid, @{$hashRef->{'photon_q'}} if( $hashRef->{'nonzero_q'} );
+  my $grid = join ' ', map { sprintf "%a", $_ } @grid;
+  my $dirname = $base;
+  my $suffix = 0;
+  while( defined $nscfGrids{$dirname} && $nscfGrids{$dirname} ne $grid ) {
+    $dirname = $base . '_' . ++$suffix;
   }
+  $nscfGrids{$dirname} = $grid;
+  $hashRef->{'grid'} = $grid;
+  $hashRef->{'directory'} = $dirname;
+  my $section = $i < $niter ? 'bse' : 'screen';
+  push @{$newDftData->{$section}->{'directories'}}, $dirname;
 
   my $addThisCalculation = 1;
-  if( defined $newDftData->{'znscf'}->{$dirname} ) {
+  my $previous = $newDftData->{'znscf'}->{$dirname};
+  if( defined $previous && defined $previous->{'grid'} && ref($previous->{'umklapp'}) eq 'ARRAY' ) {
     print "$dirname exists\n";
     $addThisCalculation = 0;
     if( $hashRef->{'toldfe'} < $newDftData->{'znscf'}->{ $dirname }->{'toldfe'} ) {
@@ -841,6 +844,8 @@ foreach (@{$newDftData->{'bse'}->{'directories'}} ) {
     $newDftData->{'screen'}->{'time'} = 0;
   } 
 }
+$newDftData->{'bse'}->{'hash'} .= join ' ', @{$newDftData->{'bse'}->{'valence_origin_shift'}}
+  if( $newDftData->{'bse'}->{'split'} );
 
 my ( $endSeconds, $endMicroseconds) = gettimeofday;
 print localtime() .  "\n";
@@ -1034,13 +1039,15 @@ sub shiftKpointsByPhoton
 {
   my $hashRef = $_[0];
   my $photon_q = $_[1];
-  
+  my @umklapp = ( 0, 0, 0 );
+
   for( my $i = 0; $i < 3; $i ++ ) {
     my $kactual = $hashRef->{'kshift'}[$i]/$hashRef->{'kmesh'}[$i];
     $kactual -= @{$photon_q}[$i];
-    while( $kactual < 0 ) { $kactual += 1; }
-    while( $kactual >= 1 ) { $kactual -= 1; }
+    while( $kactual < 0 ) { $kactual += 1; $umklapp[$i]--; }
+    while( $kactual >= 1 ) { $kactual -= 1; $umklapp[$i]++; }
     $kactual *= $hashRef->{'kmesh'}[$i];
     $hashRef->{'kshift'}[$i] = $kactual;
   }
+  return \@umklapp;
 }

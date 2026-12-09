@@ -39,6 +39,7 @@ module prep_system
     integer :: nbands
     real( DP ) :: k0( 3 )
     real( DP ) :: qshift( 3 )
+    integer, allocatable :: umklapp( :, :, : ) ! Components, valence/conduction, k-point
     logical :: isSplit !is the DFT run separated into k and k+q?
     logical :: haveShift
   end type system_parameters
@@ -48,6 +49,7 @@ module prep_system
 
     ! Need to standardize these and then acccess them from the other routines
     logical :: makeTmels
+    logical :: tmelsSingleRoot
     logical :: makeU2
     logical :: makeCKS
 
@@ -70,7 +72,7 @@ module prep_system
 
   public :: prep_system_load, prep_system_summarize, prep_system_snatch
 
-  public ::  prep_system_ikpt2kvec, prep_system_umklapp
+  public ::  prep_system_ikpt2kvec
 
   contains
 
@@ -103,32 +105,6 @@ module prep_system
     enddo
 
   end subroutine prep_system_ikpt2kvec
-
-  subroutine prep_system_umklapp( ikpt, addshift, umklapp )
-    integer, intent( in ) :: ikpt
-    logical, intent( in ) :: addShift
-    integer, intent( out ) :: umklapp( 3 )
-
-    real(DP) :: kvec(3), kvecCart(3)
-    integer :: i
-
-    call prep_system_ikpt2kvec( ikpt, addShift, kvec, kvecCart )
-
-    umklapp(:) = 0
-    do i = 1, 3
-
-      do while( kvec(i) .lt. 0.0_DP )
-        kvec(i) = kvec(i) + 1.0_DP
-        umklapp(i) = umklapp(i) - 1
-      enddo
-
-      do while( kvec(i) .gt. 1.0_DP )
-        kvec(i) = kvec(i) - 1.0_DP
-        umklapp(i) = umklapp(i) + 1
-      enddo
-    enddo
-
-  end subroutine prep_system_umklapp
 
   subroutine prep_system_load( ierr )
     use OCEAN_mpi, only : myid, root, comm, nproc, MPI_INTEGER, MPI_SUCCESS
@@ -177,6 +153,11 @@ module prep_system
 
     endif
 #endif
+    if( ierr .ne. 0 ) return
+
+    params%haveShift = any( params%qshift(:) .ne. 0.0_DP )
+    if( myid .eq. root ) write(6,*) params%qshift( : ), params%haveShift
+
     params%nkpts = product( params%kmesh(:) )
     params%nbands = params%brange(4) - params%brange(3 ) & 
                   + params%brange(2) - params%brange(1) + 2
@@ -192,10 +173,17 @@ module prep_system
     integer, intent( inout ) :: ierr
     !
     integer :: nCKS
+#ifdef MPI
+    logical :: tmelsFlags(2)
+#endif
     if( nproc .eq. 1 ) return
 #ifdef MPI
-    call MPI_BCAST( calcParams%makeTmels, 1, MPI_LOGICAL, root, comm, ierr )
+    ! Both transition-matrix options come from the same input file.
+    if( myid .eq. root ) tmelsFlags = [ calcParams%makeTmels, calcParams%tmelsSingleRoot ]
+    call MPI_BCAST( tmelsFlags, 2, MPI_LOGICAL, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
+    calcParams%makeTmels = tmelsFlags(1)
+    calcParams%tmelsSingleRoot = tmelsFlags(2)
 
     call MPI_BCAST( calcParams%makeU2, 1, MPI_LOGICAL, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
@@ -254,10 +242,11 @@ module prep_system
     call MPI_BCAST( params%isSplit, 1, MPI_LOGICAL, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
 
-    call MPI_BCAST( params%haveShift, 1, MPI_LOGICAL, root, comm, ierr )
+    call MPI_BCAST( params%qshift, 3, MPI_DOUBLE_PRECISION, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
 
-    call MPI_BCAST( params%qshift, 3, MPI_DOUBLE_PRECISION, root, comm, ierr )
+    if( myid .ne. root ) allocate( params%umklapp( 3, 2, product( params%kmesh ) ) )
+    call MPI_BCAST( params%umklapp, size( params%umklapp ), MPI_INTEGER, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
 #endif
 
@@ -356,21 +345,33 @@ module prep_system
 
   ! NOT MPI SAFE ( in so much as it will let every process hit the filesystem )
   subroutine load_calcParams( psys_, ierr )
+    use iso_fortran_env, only : iostat_end
     type( physical_system ), intent( in ) :: psys_
     integer, intent( inout ) :: ierr
 
-    integer :: nCKS, i, elnum
+    integer :: nCKS, i, elnum, closeError
     character(len=2) :: elname
     character(len=64) :: prefix, workDir
     logical :: ex
 
+    calcParams%makeTmels = .true.
+    calcParams%tmelsSingleRoot = .false.
     inquire( file='prep.tmels', exist=ex )
     if( ex ) then
-      open( unit=99, file='prep.tmels', form='formatted', status='old' )
-      read( 99, * ) calcParams%makeTmels
-      close( 99 )
-    else
-      calcParams%makeTmels = .true.
+      open( unit=99, file='prep.tmels', form='formatted', status='old', IOSTAT=ierr )
+      if( ierr .ne. 0 ) return
+      read( 99, *, IOSTAT=ierr ) calcParams%makeTmels
+      if( ierr .eq. 0 ) then
+        ! The optional second line selects the single-root writer for direct PREP runs.
+        read( 99, *, IOSTAT=ierr ) calcParams%tmelsSingleRoot
+        if( ierr .eq. iostat_end ) ierr = 0
+      endif
+      close( 99, IOSTAT=closeError )
+      if( ierr .eq. 0 ) ierr = closeError
+      if( ierr .ne. 0 ) then
+        write(6,*) 'FATAL ERROR: Invalid prep.tmels', ierr
+        return
+      endif
     endif
 
     inquire( file='prep.u2', exist=ex )
@@ -430,7 +431,6 @@ module prep_system
   subroutine load_params( ierr )
     integer, intent( inout ) :: ierr
     !
-    real(dp), parameter :: tol = 0.000000001
     integer :: brange( 4 )
     logical :: ex
     !
@@ -515,15 +515,6 @@ module prep_system
     endif
 
 
-    if( abs( params%qshift( 1 ) ) + abs( params%qshift( 2 ) ) + abs( params%qshift( 3 ) ) &
-        < tol ) then
-      params%haveShift = .false.
-    else
-      params%haveShift = .true.
-    endif
-
-    write(6,*) params%qshift( : ), params%haveShift
-
     open( unit=99, file='brange.ipt', form='formatted', status='old', IOSTAT=ierr )
     if( ierr .ne. 0 ) then
       write( 6, * ) 'FATAL ERROR: Failed to open brange.ipt', ierr
@@ -578,7 +569,47 @@ module prep_system
     endif
 
 
+    call load_umklapp( ierr )
   end subroutine load_params
+
+  ! Read one valence and conduction triplet per k-point from the DFT stage.
+  subroutine load_umklapp( ierr )
+    use iso_fortran_env, only : iostat_end
+    integer, intent( out ) :: ierr
+    integer :: nkpts, ikpt, closeError
+    character(len=128) :: line, extra
+
+    open( unit=99, file='umklapp.ipt', form='formatted', status='old', IOSTAT=ierr )
+    if( ierr .ne. 0 ) then
+      write(6,*) 'FATAL ERROR: Failed to open umklapp.ipt', ierr
+      return
+    endif
+
+    nkpts = 0
+    read( 99, *, IOSTAT=ierr ) nkpts
+    if( ierr .eq. 0 .and. nkpts .ne. params%nkpts ) ierr = 1
+    if( ierr .eq. 0 ) allocate( params%umklapp( 3, 2, nkpts ), STAT=ierr )
+    if( ierr .eq. 0 ) then
+      params%umklapp(:,:,:) = huge(nkpts)
+      do ikpt = 1, nkpts
+        read( 99, '(a)', IOSTAT=ierr ) line
+        if( ierr .ne. 0 ) exit
+        read( line, *, IOSTAT=ierr ) params%umklapp( :, :, ikpt ), extra
+        if( ierr .ne. iostat_end .or. any( params%umklapp( :, :, ikpt ) .eq. huge(nkpts) ) ) then
+          ierr = 1
+          exit
+        endif
+        ierr = 0
+      enddo
+    endif
+    if( ierr .eq. 0 ) then
+      read( 99, '(a)', IOSTAT=ierr ) line
+      ierr = merge( 0, 1, ierr .eq. iostat_end )
+    endif
+    close( 99, IOSTAT=closeError )
+    if( ierr .eq. 0 ) ierr = closeError
+    if( ierr .ne. 0 ) write(6,*) 'FATAL ERROR: Invalid umklapp.ipt', ierr
+  end subroutine load_umklapp
 
   ! NOT MPI SAFE ( in so much as it will let every process hit the filesystem )
   subroutine load_abvecs( ierr )

@@ -8,6 +8,7 @@
 ! by John Vinson 03-2017
 module screen_grid
   use AI_kinds, only : DP
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
 
   implicit none
   private
@@ -94,28 +95,42 @@ module screen_grid
 !    write(6,*) filnam
 
 #ifdef DEBUG
-    open( unit=99, file=filnam, form='formatted', status='unknown', iostat=ierr, err=100 )
-    rewind( 99 )
-    write(99,*) g%npt, g%nr, g%rmax, g%center
-    write(99,*) g%posn
-    write(99,*) g%wpt
-    write(99,*) g%drel
-    write(99,*) g%rad
-    write(99,*) g%drad
-    close(99)
+    open( unit=99, file=filnam, form='formatted', status='unknown', iostat=ierr )
+    if( ierr .ne. 0 ) return
+    rewind( 99, iostat=ierr )
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%npt, g%nr, g%rmax, g%center
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%posn
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%wpt
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%drel
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%rad
+    if( ierr .ne. 0 ) return
+    write(99,*,iostat=ierr) g%drad
+    if( ierr .ne. 0 ) return
 #else
-    open( unit=99, file=filnam, form='unformatted', status='unknown', iostat=ierr, err=100 )
-    rewind( 99 )
-    write(99) g%npt, g%nr, g%rmax, g%center
-    write(99) g%posn
-    write(99) g%wpt
-    write(99) g%drel
-    write(99) g%rad
-    write(99) g%drad
-    close(99)
+    open( unit=99, file=filnam, form='unformatted', status='unknown', iostat=ierr )
+    if( ierr .ne. 0 ) return
+    rewind( 99, iostat=ierr )
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%npt, g%nr, g%rmax, g%center
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%posn
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%wpt
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%drel
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%rad
+    if( ierr .ne. 0 ) return
+    write(99,iostat=ierr) g%drad
+    if( ierr .ne. 0 ) return
 #endif
 
-100 continue
+    close( 99, iostat=ierr )
 
   end subroutine screen_grid_dumpFullGrid
 
@@ -127,15 +142,21 @@ module screen_grid
     integer :: ierr_
     !
     if( myid .eq. root ) then
-      open( unit=99, file='rbfile.bin', form='unformatted', status='unknown', iostat=ierr, err=10 )
-      rewind 99
-      write(99) g%npt, g%rmax
-      write(99) g%posn
-      write(99) g%wpt
-      write(99) g%drel
-      close(99)
+      open( unit=99, file='rbfile.bin', form='unformatted', status='unknown', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      rewind( 99, iostat=ierr )
+      if( ierr .ne. 0 ) return
+      write(99,iostat=ierr) g%npt, g%rmax
+      if( ierr .ne. 0 ) return
+      write(99,iostat=ierr) g%posn
+      if( ierr .ne. 0 ) return
+      write(99,iostat=ierr) g%wpt
+      if( ierr .ne. 0 ) return
+      write(99,iostat=ierr) g%drel
+      if( ierr .ne. 0 ) return
+      close( 99, iostat=ierr )
+      if( ierr .ne. 0 ) return
     endif
-10  continue
 #ifdef MPI
     call MPI_BCAST( ierr, 1, MPI_INTEGER, root, comm, ierr_ )
     if( ierr .ne. 0 ) return
@@ -154,6 +175,7 @@ module screen_grid
     integer :: ii, ierr_
     real(DP) :: rmin
 
+    ierr = 0
     if( myid .eq. root ) then
       open( unit=99, file='mkrb_control', form='formatted', status='old', IOSTAT=ierr )
 !      if( ierr .eq. IOS_FILENOTFOU ) then
@@ -165,8 +187,14 @@ module screen_grid
         goto 111
       endif
 
-      read( 99, *, IOSTAT=ierr, ERR=10 ) g%rmax, g%ninter
+      read( 99, *, IOSTAT=ierr ) g%rmax, g%ninter
+      if( ierr .ne. 0 ) goto 10
 
+      if( .not. ieee_is_finite( g%rmax ) ) then
+        write( 6, * ) 'Rmax must be finite', g%rmax
+        ierr = 105317
+        goto 111
+      endif
       if( g%rmax .le. 0 ) then
         write( 6, * ) 'Rmax must be positive', g%rmax
         ierr = 105317
@@ -187,8 +215,9 @@ module screen_grid
 
       rmin = 0.0_DP
       do ii = 1, g%ninter
-        read( 99, *, IOSTAT=ierr, ERR=10 ) g%rgrid( ii )%rmode, g%rgrid( ii )%rmax, g%rgrid( ii )%dr, &
+        read( 99, *, IOSTAT=ierr ) g%rgrid( ii )%rmode, g%rgrid( ii )%rmax, g%rgrid( ii )%dr, &
                                            g%agrid( ii )%lmax, g%agrid( ii )%angle_type
+        if( ierr .ne. 0 ) goto 10
         g%rgrid( ii )%rmin = rmin
         rmin = g%rgrid( ii )%rmax
       enddo
@@ -212,7 +241,11 @@ module screen_grid
 #ifdef MPI
     if( nproc .gt. 1 ) then
       call MPI_BCAST( ierr, 1, MPI_INTEGER, root, comm, ierr_ )
-      if( ierr .ne. 0 .or. ierr_ .ne. MPI_SUCCESS ) return
+      if( ierr_ .ne. MPI_SUCCESS ) then
+        ierr = ierr_
+        return
+      endif
+      if( ierr .ne. 0 ) return
 
       call MPI_BCAST( g%rmax, 1, MPI_DOUBLE_PRECISION, root, comm, ierr )
       if( ierr .ne. MPI_SUCCESS ) return
@@ -221,7 +254,8 @@ module screen_grid
       if( ierr .ne. MPI_SUCCESS ) return
 
       if( myid .ne. 0 ) then 
-        allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ) )
+        allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ), STAT=ierr )
+        if( ierr .ne. 0 ) return
       endif
 
       do ii = 1, g%ninter
@@ -265,22 +299,30 @@ module screen_grid
     character(len=20) :: fname
     logical :: ex
 
+    ierr = 0
+    g%rmax = 0.0_DP
     if( myid .eq. root ) then
       write( fname, '(A,I3.3)' ) 'zpawinfo/radfilez', z
       write(6,*) fname
       inquire( file=fname, exist=ex )
       if( ex ) then
-        open( unit=99, file=fname, form='formatted', status='old' )
-        read( 99, * )  g%rmax
-        close( 99 )
-      else
-        g%rmax = 0.0_DP
+        open( unit=99, file=fname, form='formatted', status='old', iostat=ierr )
+        if( ierr .ne. 0 ) return
+        read( 99, *, iostat=ierr ) g%rmax
+        if( ierr .ne. 0 ) return
+        if( .not. ieee_is_finite( g%rmax ) ) then
+          write( 6, * ) 'Atomic Rmax must be finite', z, g%rmax
+          ierr = -1
+          return
+        endif
+        close( 99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       endif
       write(6,*) fname, g%rmax
 
       g%ninter = 1
-      allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ) )
-
+      allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ), STAT=ierr )
+      if( ierr .ne. 0 ) return
       g%rgrid( 1 )%rmode = 'legendre'
       g%rgrid( 1 )%rmax = g%rmax
       g%rgrid( 1 )%rmin = 0.0_DP
@@ -300,7 +342,8 @@ module screen_grid
       if( ierr .ne. MPI_SUCCESS ) return
 
       if( myid .ne. 0 ) then
-        allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ) )
+        allocate( g%rgrid( g%ninter ), g%agrid( g%ninter ), STAT=ierr )
+        if( ierr .ne. 0 ) return
       endif
 
       call MPI_BCAST( g%rgrid(1)%rmax, 1, MPI_DOUBLE_PRECISION, root, comm, ierr )
@@ -316,7 +359,7 @@ module screen_grid
       if( ierr .ne. MPI_SUCCESS ) return
 
       call MPI_BCAST( g%agrid(1)%lmax, 1, MPI_INTEGER, root, comm, ierr )
-              if( ierr .ne. MPI_SUCCESS ) return
+      if( ierr .ne. MPI_SUCCESS ) return
 
       call MPI_BCAST( g%agrid(1)%angle_type, 7, MPI_CHARACTER, root, comm, ierr )
       if( ierr .ne. MPI_SUCCESS ) return
@@ -365,6 +408,7 @@ module screen_grid
     !
     real(DP), allocatable :: wr(:)
     integer :: i, ipt, ii, jj, ir
+    integer :: alloc_ierr
     
     
     new_g%npt = 0
@@ -403,7 +447,11 @@ module screen_grid
     ir = 0
     ipt = 0
     do i = 1, new_g%ninter
-      allocate( wr( new_g%rgrid(i)%nr ) )
+      allocate( wr( new_g%rgrid(i)%nr ), stat=alloc_ierr )
+      if( alloc_ierr .ne. 0 ) then
+        ierr = alloc_ierr
+        return
+      endif
       do ii = 1, new_g%rgrid(i)%nr
         wr( ii ) = new_g%rgrid(i)%drad( ii ) * new_g%rgrid(i)%rad( ii )**2
       enddo
@@ -461,7 +509,7 @@ module screen_grid
 #endif
 
   subroutine fill_angular_grid( ag, ierr )
-    use OCEAN_mpi, only : comm, myid, root, MPI_DOUBLE_PRECISION, MPI_INTEGER, MPI_SUCCESS, MPI_SUM
+    use OCEAN_mpi, only : comm, myid, root, MPI_DOUBLE_PRECISION, MPI_INTEGER, MPI_SUCCESS, MPI_MAX
     use OCEAN_constants, only : PI_DP
     type( angular_grid ), intent( inout ) :: ag
     integer, intent( inout ) :: ierr
@@ -472,6 +520,8 @@ module screen_grid
     character( len=11 ) :: filnam
     logical :: ex
     !
+    ierr = 0
+    ag%nang = 0
     if( myid .eq. root ) then
 
       write( filnam, '(A7,A1,I0)' ) ag%angle_type, '.', ag%lmax
@@ -491,9 +541,11 @@ module screen_grid
         endif
       endif
     
-      open( unit=99, file=filnam, form='formatted', status='old', IOSTAT=ierr, ERR=10 )
+      open( unit=99, file=filnam, form='formatted', status='old', IOSTAT=ierr )
+      if( ierr .ne. 0 ) goto 10
 
-      read( 99, * ) ag%nang
+      read( 99, *, iostat=ierr ) ag%nang
+      if( ierr .ne. 0 ) goto 10
       if( ag%nang .le. 0 ) then
         ierr = -7
         goto 10
@@ -506,17 +558,37 @@ module screen_grid
 
       su = 0.0_DP
       do i = 1, ag%nang
-        read( 99, * ) ag%angles( :, i ), ag%weights( i )
+        read( 99, *, iostat=ierr ) ag%angles( :, i ), ag%weights( i )
+        if( ierr .ne. 0 ) goto 10
+        if( .not. all( ieee_is_finite( ag%angles( :, i ) ) ) ) goto 12
+        if( .not. ieee_is_finite( ag%weights( i ) ) ) goto 12
         su = su + ag%weights( i )
         tmp = dot_product( ag%angles( :, i ), ag%angles( :, i ) )
+        if( .not. ieee_is_finite( tmp ) ) goto 12
+        if( tmp .le. 0.0_DP ) goto 12
         tmp = 1.0_DP / dsqrt( tmp )
         ag%angles( :, i ) = ag%angles( :, i ) * tmp
       enddo
 
+      if( .not. ieee_is_finite( su ) ) goto 13
+      if( su .eq. 0.0_DP ) goto 13
+      if( abs( su ) .lt. ( 4.0_DP * PI_DP ) / huge( su ) ) goto 13
       su = 4.0_DP * PI_DP / su
+      if( .not. ieee_is_finite( su ) ) goto 13
       ag%weights( : ) = ag%weights( : ) * su
+      do i = 1, ag%nang
+        if( .not. ieee_is_finite( ag%weights( i ) ) ) goto 12
+      enddo
+      close( 99, iostat=ierr )
+      goto 10
 
-      close( 99 )
+12    continue
+      write( 6, * ) 'Invalid angular direction or weight:', i, ag%angles( :, i ), ag%weights( i )
+      ierr = -1
+      goto 10
+13    continue
+      write( 6, * ) 'Invalid angular weight normalization:', su
+      ierr = -1
     endif        
 
     ! Catch up on errors from above
@@ -527,8 +599,11 @@ module screen_grid
 11  continue
 #ifdef MPI
     call MPI_BCAST( ierr, 1, MPI_INTEGER, root, comm, ierr_ )
+    if( ierr_ .ne. MPI_SUCCESS ) then
+      ierr = ierr_
+      return
+    endif
     if( ierr .ne. 0 ) return
-    if( ierr_ .ne. MPI_SUCCESS ) return
     ! done checking against errors from root
 
     ! share from root across all 
@@ -541,8 +616,12 @@ module screen_grid
                 STAT=ierr )
     endif
     abserr = abs( ierr )
-    call MPI_ALLREDUCE( ierr, abserr, 1, MPI_INTEGER, MPI_SUM, comm, ierr_ )
-    if( ierr .ne. 0 .or. ierr_ .ne. MPI_SUCCESS ) return
+    call MPI_ALLREDUCE( abserr, ierr, 1, MPI_INTEGER, MPI_MAX, comm, ierr_ )
+    if( ierr_ .ne. MPI_SUCCESS ) then
+      ierr = ierr_
+      return
+    endif
+    if( ierr .ne. 0 ) return
 
     call MPI_BCAST( ag%angles, 3 * ag%nang, MPI_DOUBLE_PRECISION, root, comm, ierr )
     if( ierr .ne. MPI_SUCCESS ) return
@@ -732,15 +811,28 @@ module screen_grid
 #endif
   subroutine make_legendre( rg, ierr )
     use ocean_quadrature, only : ocean_quadrature_loadLegendre
-    use ocean_mpi, only : myid, comm, root, MPI_DOUBLE_PRECISION
+    use ocean_mpi, only : myid, comm, root, MPI_DOUBLE_PRECISION, MPI_SUCCESS
 
     type( radial_grid ), intent( inout ) :: rg
     integer, intent( inout ) :: ierr
     !
-    real(DP) :: halfWidth
-    integer :: ii
+    real(DP) :: halfWidth, width, nRequested
+    integer :: ii, maxPoints
 
-    rg%nr = ceiling( ( rg%rmax - rg%rmin ) / rg%dr )
+    if( .not. ieee_is_finite( rg%rmin ) ) goto 10
+    if( .not. ieee_is_finite( rg%rmax ) ) goto 10
+    if( .not. ieee_is_finite( rg%dr ) ) goto 10
+    if( rg%dr .le. 0.0_DP ) goto 10
+    width = rg%rmax - rg%rmin
+    if( .not. ieee_is_finite( width ) ) goto 10
+    if( width .le. 0.0_DP ) goto 10
+    ! Leave room for rounding an odd order up to the next even value.
+    maxPoints = huge( rg%nr ) - 1
+    if( rg%dr .lt. width / real( maxPoints, DP ) ) goto 10
+    nRequested = width / rg%dr
+    if( .not. ieee_is_finite( nRequested ) ) goto 10
+    if( nRequested .le. 0.0_DP .or. nRequested .gt. real( maxPoints, DP ) ) goto 10
+    rg%nr = ceiling( nRequested )
     if( mod( rg%nr, 2 ) .eq. 1 ) rg%nr = rg%nr + 1
 
     allocate( rg%rad( rg%nr ), rg%drad( rg%nr ), STAT=ierr )
@@ -750,16 +842,25 @@ module screen_grid
     if( myid .eq. root ) then
       write( 6, * ) 'Legendre order: ', rg%nr
       call ocean_quadrature_loadLegendre( rg%nr, rg%rad, rg%drad, ierr )
+      if( ierr .ne. 0 ) return
     endif
 #ifdef MPI
     call MPI_BCAST( rg%rad, rg%nr, MPI_DOUBLE_PRECISION, root, comm, ierr )
+    if( ierr .ne. MPI_SUCCESS ) return
     call MPI_BCAST( rg%drad, rg%nr, MPI_DOUBLE_PRECISION, root, comm, ierr )
+    if( ierr .ne. MPI_SUCCESS ) return
 #endif
 
     do ii = 1, rg%nr
       rg%rad( ii ) = rg%rmin + halfWidth * ( 1.0_DP + rg%rad( ii ) )
       rg%drad( ii ) = rg%drad( ii ) * halfWidth
     enddo
+
+    return
+10  continue
+    if( myid .eq. root ) write( 6, * ) 'Invalid Legendre radial grid (rmin, rmax, dr):', &
+                                    rg%rmin, rg%rmax, rg%dr
+    ierr = -1
  
   end subroutine make_legendre
     
@@ -769,12 +870,25 @@ module screen_grid
     type( radial_grid ), intent( inout ) :: rg
     integer, intent( inout ) :: ierr
     !
-    real(DP) :: delta
-    integer :: ii
+    real(DP) :: delta, width, nRequested
+    integer :: ii, maxPoints
 
     ! redefine dr from requested to a possibly smaller version that divides evenly
+    if( .not. ieee_is_finite( rg%rmin ) ) goto 10
+    if( .not. ieee_is_finite( rg%rmax ) ) goto 10
+    if( .not. ieee_is_finite( rg%dr ) ) goto 10
+    if( rg%dr .le. 0.0_DP ) goto 10
+    width = rg%rmax - rg%rmin
+    if( .not. ieee_is_finite( width ) ) goto 10
+    if( width .le. 0.0_DP ) goto 10
+    ! The midpoint expressions below form 2*nr in default integer arithmetic.
+    maxPoints = huge( rg%nr ) / 2
+    if( rg%dr .lt. width / real( maxPoints, DP ) ) goto 10
+    nRequested = width / rg%dr
+    if( .not. ieee_is_finite( nRequested ) ) goto 10
+    if( nRequested .le. 0.0_DP .or. nRequested .gt. real( maxPoints, DP ) ) goto 10
     delta = rg%dr
-    rg%nr = ceiling( ( rg%rmax - rg%rmin ) / rg%dr )
+    rg%nr = ceiling( nRequested )
     rg%dr = ( rg%rmax - rg%rmin ) / real( rg%nr, DP )
 
     if( myid .eq. root ) then
@@ -790,6 +904,12 @@ module screen_grid
       rg%rad( ii ) = rg%rmin + delta * real( 2 * ii - 1, DP ) / real( 2 * rg%nr, DP )
       rg%drad( ii ) = rg%dr
     enddo
+
+    return
+10  continue
+    if( myid .eq. root ) write( 6, * ) 'Invalid uniform radial grid (rmin, rmax, dr):', &
+                                    rg%rmin, rg%rmax, rg%dr
+    ierr = -1
 
   end subroutine make_uniform
 

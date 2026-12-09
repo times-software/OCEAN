@@ -423,9 +423,11 @@ module ocean_qe54_files
       do ispn = 1, nspin
         do ikpt = 1, product(kpts(:))
 
-          open( unit=99, file=qe54_eigFile(ikpt,ispn), form='formatted', status='old' )
+          open( unit=99, file=qe54_eigFile(ikpt,ispn), form='formatted', status='old', iostat=ierr )
+          if( ierr .ne. 0 ) return
           do i = 1, 9
-            read(99,*) !lineBurn
+            read(99,*, iostat=ierr ) !lineBurn
+            if( ierr .ne. 0 ) return
 !            write(6,*) lineBurn
           enddo
 !          do i = 1, bands( 1 ) - 1
@@ -433,10 +435,12 @@ module ocean_qe54_files
 !            write(6,*) dumf
 !          enddo
           do i = 1, bstop2
-            read(99,*) energies( i, ikpt, ispn )
+            read(99,*, iostat=ierr ) energies( i, ikpt, ispn )
+            if( ierr .ne. 0 ) return
           enddo
 
-          close( 99 )
+          close( 99, iostat=ierr )
+          if( ierr .ne. 0 ) return
         enddo
       enddo
 !      energies(:,:,:) = energies(:,:,:) * 2.0_DP
@@ -605,7 +609,7 @@ module ocean_qe54_files
   end subroutine qe54_clean
 
   ! Read the universal little files
-  subroutine qe54_read_init( comm, isGamma, isFullStorage, ierr )
+  subroutine qe54_read_init( comm, isGamma, isFullStorage, ierr, shifted )
     use ocean_mpi, only : MPI_INTEGER, MPI_CHARACTER, MPI_LOGICAL
 #ifdef MPI_F08
     type( MPI_COMM ), intent( in ) :: comm
@@ -614,6 +618,7 @@ module ocean_qe54_files
 #endif
     logical, intent( out ) :: isGamma, isFullStorage
     integer, intent( inout ) :: ierr
+    logical, intent( in ), optional :: shifted
     !
     logical :: ex
     character(len=128) :: tmp
@@ -630,21 +635,30 @@ module ocean_qe54_files
 
 
     if( inter_myid .eq. inter_root ) then
-      open( unit=99, file='prefix', form='formatted', status='old' )
-      read(99,*)  tmp
-      close( 99 )
+      open( unit=99, file='prefix', form='formatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      read(99,*, iostat=ierr )  tmp
+      if( ierr .ne. 0 ) return
+      close( 99, iostat=ierr )
+      if( ierr .ne. 0 ) return
       write( prefix, '(a,a,a)' ) 'Out/', trim(tmp), '.save/'
       write( prefixSplit, '(a,a,a)' ) 'Out/', trim(tmp), '_shift.save/'
 
-      open(unit=99,file='brange.ipt', form='formatted', status='old' )
-      read(99,*) brange(:)
-      close(99)
+      open(unit=99,file='brange.ipt', form='formatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      read(99,*, iostat=ierr ) brange(:)
+      if( ierr .ne. 0 ) return
+      close(99, iostat=ierr )
+      if( ierr .ne. 0 ) return
 
       inquire( file='bands.ipt', exist=ex )
       if( ex ) then
-        open(unit=99,file='bands.ipt', form='formatted', status='old' )
-        read(99,*) bands(:)
-        close(99)
+        open(unit=99,file='bands.ipt', form='formatted', status='old', iostat=ierr )
+        if( ierr .ne. 0 ) return
+        read(99,*, iostat=ierr ) bands(:)
+        if( ierr .ne. 0 ) return
+        close(99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       else
 !        open(unit=99,file='brange.ipt', form='formatted', status='old' )
 !        read(99,*) brange(:)
@@ -652,18 +666,27 @@ module ocean_qe54_files
         bands(2) = brange(4)
         bands(1) = brange(1)
       endif
-      open(unit=99,file='kmesh.ipt', form='formatted', status='old' )
-      read(99,*) kpts(:)
-      close(99)
-      open(unit=99,file='nspin', form='formatted', status='old' )
-      read(99,*) nspin
-      close(99)
+      open(unit=99,file='kmesh.ipt', form='formatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      read(99,*, iostat=ierr ) kpts(:)
+      if( ierr .ne. 0 ) return
+      close(99, iostat=ierr )
+      if( ierr .ne. 0 ) return
+      open(unit=99,file='nspin', form='formatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
+      read(99,*, iostat=ierr ) nspin
+      if( ierr .ne. 0 ) return
+      close(99, iostat=ierr )
+      if( ierr .ne. 0 ) return
 
       inquire( file='gamma', exist=ex )
       if( ex ) then
-        open(unit=99,file='gamma', form='formatted', status='old' )
-        read(99,*) is_gamma
-        close(99)
+        open(unit=99,file='gamma', form='formatted', status='old', iostat=ierr )
+        if( ierr .ne. 0 ) return
+        read(99,*, iostat=ierr ) is_gamma
+        if( ierr .ne. 0 ) return
+        close(99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       else
         is_gamma = .false.
       endif
@@ -671,21 +694,28 @@ module ocean_qe54_files
 
       inquire( file='qinunitsofbvectors.ipt', exist=ex )
       if( ex ) then
-        open( unit=99, file='qinunitsofbvectors.ipt', form='formatted', status='old')
-        read( 99 , * ) qinb(:)
-        close( 99 )
+        open( unit=99, file='qinunitsofbvectors.ipt', form='formatted', status='old', iostat=ierr )
+        if( ierr .ne. 0 ) return
+        read( 99 , *, iostat=ierr ) qinb(:)
+        if( ierr .ne. 0 ) return
+        close( 99, iostat=ierr )
+        if( ierr .ne. 0 ) return
         if( abs( qinb(1) ) + abs( qinb(2) ) + abs( qinb(3) ) > tol ) is_shift = .true.
       else
         is_shift = .false.
       endif
 
+      if( present( shifted ) ) is_shift = shifted
       is_split = .false.
       if( is_shift ) then 
         inquire( file='dft.split', exist=ex )
         if( ex ) then
-          open( unit=99, file='dft.split', form='formatted', status='old')
-          read( 99, * ) is_split
-          close( 99 )
+          open( unit=99, file='dft.split', form='formatted', status='old', iostat=ierr )
+          if( ierr .ne. 0 ) return
+          read( 99, *, iostat=ierr ) is_split
+          if( ierr .ne. 0 ) return
+          close( 99, iostat=ierr )
+          if( ierr .ne. 0 ) return
         endif
       endif
 
@@ -830,12 +860,16 @@ module ocean_qe54_files
     if( pool_myid .eq. pool_root ) then
       write(myid+1000,*) 'Opening file ', trim(qe54_gkvFile( ikpt, ispin ))
       flush(myid+1000)
-      open( unit=99,file=trim(qe54_gkvFile( ikpt, ispin )), form='unformatted', status='old' )
+      open( unit=99,file=trim(qe54_gkvFile( ikpt, ispin )), form='unformatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
       do i = 1, 12
-        read( 99 )
+        read( 99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       enddo
-      read(99) crap, gvecs
-      close( 99 )
+      read(99, iostat=ierr ) crap, gvecs
+      if( ierr .ne. 0 ) return
+      close( 99, iostat=ierr )
+      if( ierr .ne. 0 ) return
       ! Do we want to expand the coeffs inside this module?
       if( gammaFullStorage .and. is_gamma ) gvecs = 2 * gvecs - 1
     endif
@@ -845,11 +879,11 @@ module ocean_qe54_files
     
 #ifdef MPI
     call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, i )
-    if( ierr .ne. 0 ) return
     if( i .ne. 0 ) then
       ierr = i
       return
     endif
+    if( ierr .ne. 0 ) return
 
     call MPI_BCAST( gvecs, 1, MPI_INTEGER, pool_root, pool_comm, ierr )
     if( ierr .ne. 0 ) return
@@ -960,7 +994,8 @@ module ocean_qe54_files
                                     valGvecs, conGvecs, valUofG, conUofG, ierr )
     use SCREEN_timekeeper, only : SCREEN_tk_start, SCREEN_tk_stop
 #ifdef MPI
-    use OCEAN_mpi, only : MPI_INTEGER, MPI_DOUBLE_COMPLEX, MPI_STATUSES_IGNORE, myid, &
+    use OCEAN_mpi, only : MPI_INTEGER, MPI_DOUBLE_COMPLEX, MPI_STATUSES_IGNORE, MPI_ISEND, MPI_BCAST, &
+                          MPI_IBCAST, myid, &
                           MPI_REQUEST_NULL, MPI_STATUS_IGNORE, MPI_UNDEFINED
 #endif
     integer, intent( in ) :: ikpt, ispin, valNGvecs, conNGvecs, valBAnds, conBands
@@ -1008,7 +1043,7 @@ module ocean_qe54_files
         read(99)
       enddo
 
-      ! Error synch. Also ensures that the other procs have posted their recvs
+      ! Synchronize root setup status before workers post coefficient receives.
       call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
       if( ierr .ne. 0 ) return
       if( ierr_ .ne. 0 ) then
@@ -1054,7 +1089,8 @@ module ocean_qe54_files
       endif
 
 
-      nr = bufferSize
+      ! Reserve the maximum number of remote-rank sends for either band phase.
+      nr = max( pool_nproc - 1, 1 )
       allocate( requests( 0:nr ) )
       requests = MPI_REQUEST_NULL
 #ifdef MPI
@@ -1122,7 +1158,7 @@ module ocean_qe54_files
           call SCREEN_tk_stop("dft-read")
       
           write(1000+myid,'(A,3(1X,I8))') '   Sending ...', id, start_band, nbands_to_send
-          call MPI_IRSEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
+          call MPI_ISEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
                          id, 1, pool_comm, requests( j ), ierr )
           if( ierr .ne. 0 ) return
 
@@ -1196,7 +1232,7 @@ module ocean_qe54_files
           call SCREEN_tk_stop("dft-read")
 
           write(1000+myid,'(A,3(1X,I8))') '   Sending ...', id, start_band, nbands_to_send
-          call MPI_IRSEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
+          call MPI_ISEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
                          id, 2, pool_comm, requests( j ), ierr )
           if( ierr .ne. 0 ) return
 
@@ -1226,6 +1262,13 @@ module ocean_qe54_files
       write(1000+myid,*) '   Ngvecs: ', test_gvec
       write(1000+myid,*) '   Gamma : ', is_gamma
 
+      ! Match the root status collective before posting coefficient receives.
+      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
+      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
+        if( ierr_ .ne. 0 ) ierr = ierr_
+        return
+      endif
+
       call MPI_TYPE_VECTOR( valBands, test_gvec, valngvecs, MPI_DOUBLE_COMPLEX, valType, ierr )
       if( ierr .ne. 0 ) return
       call MPI_TYPE_COMMIT( valType, ierr )
@@ -1245,13 +1288,6 @@ module ocean_qe54_files
       if( ierr .ne. 0 ) return
 
       call MPI_IBCAST( valGvecs, 3*test_gvec, MPI_INTEGER, pool_root, pool_comm, requests( 3 ), ierr )
-      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
-      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
-        call MPI_CANCEL( requests( 1 ) , ierr )
-        call MPI_CANCEL( requests( 2 ) , ierr )
-        ierr = 5
-        return
-      endif
 
     endif ! root or not
 
@@ -1291,7 +1327,8 @@ module ocean_qe54_files
                                       valGvecs, conGvecs, valUofG, conUofG, ierr )
     use SCREEN_timekeeper, only : SCREEN_tk_start, SCREEN_tk_stop
 #ifdef MPI
-    use OCEAN_mpi, only : MPI_INTEGER, MPI_DOUBLE_COMPLEX, MPI_STATUSES_IGNORE, myid, &
+    use OCEAN_mpi, only : MPI_INTEGER, MPI_DOUBLE_COMPLEX, MPI_STATUSES_IGNORE, MPI_ISEND, MPI_BCAST, &
+                          MPI_IBCAST, myid, &
                           MPI_REQUEST_NULL, MPI_STATUS_IGNORE, MPI_UNDEFINED
 #endif
     integer, intent( in ) :: ikpt, ispin, valNGvecs, conNGvecs, valBAnds, conBands
@@ -1339,7 +1376,7 @@ module ocean_qe54_files
         read(99)
       enddo
 
-      ! Error synch. Also ensures that the other procs have posted their recvs
+      ! Synchronize root setup status before workers post coefficient receives.
       call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
       if( ierr .ne. 0 ) return
       if( ierr_ .ne. 0 ) then
@@ -1379,7 +1416,7 @@ module ocean_qe54_files
         read(99)
       enddo
 
-      ! Error synch. Also ensures that the other procs have posted their recvs
+      ! Synchronize root setup status before workers post coefficient receives.
       call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
       if( ierr .ne. 0 ) return
       if( ierr_ .ne. 0 ) then
@@ -1409,7 +1446,8 @@ module ocean_qe54_files
       allocate( cmplx_wvfn( test_gvec, maxBands, bufferSize ) )
 
 
-      nr = bufferSize
+      ! Reserve the maximum number of remote-rank sends for either band phase.
+      nr = max( pool_nproc - 1, 1 )
       allocate( requests( -1:nr ) )
       requests = MPI_REQUEST_NULL
 #ifdef MPI
@@ -1470,7 +1508,7 @@ module ocean_qe54_files
           call SCREEN_tk_stop("dft-read")
 
           write(1000+myid,'(A,3(1X,I8))') '   Sending ...', id, start_band, nbands_to_send
-          call MPI_IRSEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
+          call MPI_ISEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
                          id, 1, pool_comm, requests( j ), ierr )
           if( ierr .ne. 0 ) return
 
@@ -1545,7 +1583,7 @@ module ocean_qe54_files
           call SCREEN_tk_stop("dft-read")
 
           write(1000+myid,'(A,3(1X,I8))') '   Sending ...', id, start_band, nbands_to_send
-          call MPI_IRSEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec2, MPI_DOUBLE_COMPLEX, &
+          call MPI_ISEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec2, MPI_DOUBLE_COMPLEX, &
                          id, 2, pool_comm, requests( j ), ierr )
           if( ierr .ne. 0 ) return
 
@@ -1568,12 +1606,26 @@ module ocean_qe54_files
 
       if( gammaFullStorage .and. is_gamma ) then
         test_gvec = ( valngvecs + 1 ) / 2
+        test_gvec2 = ( conngvecs + 1 ) / 2
       else
         test_gvec = valngvecs
+        test_gvec2 = conngvecs
       endif
 
       write(1000+myid,*) '   Ngvecs: ', test_gvec
       write(1000+myid,*) '   Gamma : ', is_gamma
+
+      ! Match both root status collectives before posting receives or G broadcasts.
+      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
+      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
+        if( ierr_ .ne. 0 ) ierr = ierr_
+        return
+      endif
+      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
+      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
+        if( ierr_ .ne. 0 ) ierr = ierr_
+        return
+      endif
 
       call MPI_TYPE_VECTOR( valBands, test_gvec, valngvecs, MPI_DOUBLE_COMPLEX, valType, ierr )
       if( ierr .ne. 0 ) return
@@ -1584,31 +1636,17 @@ module ocean_qe54_files
       call MPI_TYPE_FREE( valType, ierr )
       if( ierr .ne. 0 ) return
 
-      call MPI_TYPE_VECTOR( conBands, test_gvec, conngvecs, MPI_DOUBLE_COMPLEX, conType, ierr )
+      call MPI_TYPE_VECTOR( conBands, test_gvec2, conngvecs, MPI_DOUBLE_COMPLEX, conType, ierr )
       if( ierr .ne. 0 ) return
       call MPI_TYPE_COMMIT( conType, ierr )
       if( ierr .ne. 0 ) return
       call MPI_IRECV( conUofG, 1, conType, pool_root, 2, pool_comm, requests( 2 ), ierr )
       if( ierr .ne. 0 ) return
-      call MPI_TYPE_FREE( valType, ierr )
+      call MPI_TYPE_FREE( conType, ierr )
       if( ierr .ne. 0 ) return
 
       call MPI_IBCAST( valGvecs, 3*test_gvec, MPI_INTEGER, pool_root, pool_comm, requests( 3 ), ierr )
-      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
-      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
-        call MPI_CANCEL( requests( 1 ) , ierr )
-        call MPI_CANCEL( requests( 2 ) , ierr )
-        ierr = 5
-        return
-      endif
-      call MPI_BCAST( conGvecs, 3*test_gvec2, MPI_INTEGER, pool_root, pool_comm, requests( 4 ), ierr )
-      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
-      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
-        call MPI_CANCEL( requests( 1 ) , ierr )
-        call MPI_CANCEL( requests( 2 ) , ierr )
-        ierr = 5
-        return
-      endif
+      call MPI_IBCAST( conGvecs, 3*test_gvec2, MPI_INTEGER, pool_root, pool_comm, requests( 4 ), ierr )
 
     endif ! root or not
 
@@ -1661,7 +1699,7 @@ module ocean_qe54_files
   subroutine qe54_read_at_kpt( ikpt, ispin, ngvecs, my_bands, gvecs, wfns, ierr )
 #ifdef MPI
     use OCEAN_mpi, only : MPI_INTEGER, MPI_DOUBLE_COMPLEX, MPI_STATUSES_IGNORE, myid, MPI_REQUEST_NULL, &
-                          MPI_STATUS_IGNORE, MPI_UNDEFINED
+                          MPI_STATUS_IGNORE, MPI_UNDEFINED, MPI_ISEND, MPI_ABORT
 !    use OCEAN_mpi
 #endif
     use SCREEN_timekeeper, only : SCREEN_tk_start, SCREEN_tk_stop
@@ -1692,11 +1730,14 @@ module ocean_qe54_files
     if( pool_myid .eq. pool_root ) then
     
       ! get gvecs first
-      open( unit=99, file=qe54_gkvFile( ikpt, ispin), form='unformatted', status='old' )
+      open( unit=99, file=qe54_gkvFile( ikpt, ispin), form='unformatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) return
       do i = 1, 12
-        read( 99 )
+        read( 99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       enddo
-      read(99) crap, test_gvec
+      read(99, iostat=ierr ) crap, test_gvec
+      if( ierr .ne. 0 ) return
       ! Are we expanding the wave functions here?
       if( gammaFullStorage .and. is_gamma ) then
         if( ( 2 * test_gvec - 1 ) .ne. ngvecs ) then
@@ -1712,24 +1753,28 @@ module ocean_qe54_files
         endif
       endif
       do i = 1, 5
-        read(99)
+        read(99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       enddo
 
-      ! Error synch. Also ensures that the other procs have posted their recvs
+      ! Share root setup status before starting the G-vector broadcast.
       call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
-      if( ierr .ne. 0 ) return
       if( ierr_ .ne. 0 ) then
         ierr = ierr_
         return
       endif
+      if( ierr .ne. 0 ) return
 
       do i = 1, 19
-        read( 99 )
+        read( 99, iostat=ierr )
+        if( ierr .ne. 0 ) return
       enddo
 
       ! Using test_gvec for gamma support
-      read( 99 ) crap, gvecs( :, 1:test_gvec )
-      close( 99 )
+      read( 99, iostat=ierr ) crap, gvecs( :, 1:test_gvec )
+      if( ierr .ne. 0 ) return
+      close( 99, iostat=ierr )
+      if( ierr .ne. 0 ) return
 
       maxBands = qe54_getAllBandsForPoolID( 0 )
       do id = 1, pool_nproc - 1
@@ -1742,15 +1787,18 @@ module ocean_qe54_files
 !      bufferSize = floor( 1073741824.0_DP /  ( real( test_gvec, DP ) * real( maxBands, DP ) ) )
       bufferSize = min( bufferSize, pool_nproc - 1 )
       bufferSize = max( bufferSize, 1 )
-      allocate( cmplx_wvfn( test_gvec, maxBands, bufferSize ) )
+      allocate( cmplx_wvfn( test_gvec, maxBands, bufferSize ), STAT=ierr )
+      if( ierr .ne. 0 ) return
 
 !      nr = pool_nproc 
       nr = bufferSize
 !      nr = 2 * pool_nproc
-      allocate( requests( 0:nr ) )
+      allocate( requests( 0:nr ), STAT=ierr )
+      if( ierr .ne. 0 ) return
       requests(:) = MPI_REQUEST_NULL
 #ifdef MPI
       call MPI_IBCAST( gvecs, 3*test_gvec, MPI_INTEGER, pool_root, pool_comm, requests( 0 ), ierr )
+      if( ierr .ne. 0 ) goto 111
 #endif
 
       write(1000+myid,*) '***Reading k-point: ', ikpt, ispin
@@ -1758,9 +1806,11 @@ module ocean_qe54_files
       write(1000+myid,*) '   Nbands: ', nbands
       write(1000+myid,*) '   Nbuffer:', bufferSize
 
-      open( unit=99, file=qe54_evcFile( ikpt, ispin), form='unformatted', status='old' )
+      open( unit=99, file=qe54_evcFile( ikpt, ispin), form='unformatted', status='old', iostat=ierr )
+      if( ierr .ne. 0 ) goto 111
       do i = 1, 12
-        read(99)
+        read(99, iostat=ierr )
+        if( ierr .ne. 0 ) goto 111
       enddo
 
       ! if we are skipping bands, do that here
@@ -1781,11 +1831,16 @@ module ocean_qe54_files
         if( id .eq. pool_myid ) then
           call SCREEN_tk_start("dft-read")
           do i = 1, nbands_to_send
-            read(99)
-            read(99)
-            read( 99 ) crap, wfns( 1:test_gvec, i )
-            read(99)
-            read(99)
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read( 99, iostat=ierr ) crap, wfns( 1:test_gvec, i )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
           enddo
           call SCREEN_tk_stop("dft-read")
         
@@ -1800,6 +1855,7 @@ module ocean_qe54_files
           enddo
           if( j .eq. 0 ) then
             call MPI_WAITANY( bufferSize, requests(1:bufferSize), j, MPI_STATUS_IGNORE, ierr )
+            if( ierr .ne. 0 ) goto 111
             write(1000+myid, * ) 'Waited for buffer:', j
             if( j .eq. MPI_UNDEFINED ) j = 1
           endif
@@ -1807,18 +1863,23 @@ module ocean_qe54_files
 
           call SCREEN_tk_start("dft-read")
           do i = 1, nbands_to_send
-            read(99)
-            read(99)
-            read( 99 ) crap, cmplx_wvfn( 1:test_gvec, i, j )
-            read(99)
-            read(99)
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read( 99, iostat=ierr ) crap, cmplx_wvfn( 1:test_gvec, i, j )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
+            read(99, iostat=ierr )
+            if( ierr .ne. 0 ) goto 111
           enddo
           call SCREEN_tk_stop("dft-read")
 
           write(1000+myid,'(A,3(1X,I8))') '   Sending ...', id, start_band, nbands_to_send
-          call MPI_IRSEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
+          call MPI_ISEND( cmplx_wvfn( 1, 1, j ), nbands_to_send*test_gvec, MPI_DOUBLE_COMPLEX, &
                          id, 1, pool_comm, requests( j ), ierr )
-          if( ierr .ne. 0 ) return
+          if( ierr .ne. 0 ) goto 111
       
         endif
 
@@ -1843,12 +1904,14 @@ module ocean_qe54_files
       enddo
 #endif
 
-      close( 99 )
+      close( 99, iostat=ierr )
+      if( ierr .ne. 0 ) goto 111
 
       nr=nr+1
     else
       nr = 2
-      allocate( requests( nr ), cmplx_wvfn(1,1,1) )
+      allocate( requests( nr ), cmplx_wvfn(1,1,1), STAT=ierr )
+      if( ierr .ne. 0 ) return
       requests(:) = MPI_REQUEST_NULL
       write(1000+myid,*) '***Receiving k-point: ', ikpt, ispin
       write(1000+myid,*) '   Ngvecs: ', ngvecs
@@ -1871,18 +1934,19 @@ module ocean_qe54_files
 
 
       call MPI_IRECV( wfns, 1, newType, pool_root, 1, pool_comm, requests( 1 ), ierr )
-      if( ierr .ne. 0 ) return
+      if( ierr .ne. 0 ) goto 111
       call MPI_TYPE_FREE( newType, ierr )
-      if( ierr .ne. 0 ) return
+      if( ierr .ne. 0 ) goto 111
+
+      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
+      if( ierr_ .ne. 0 ) then
+        ierr = ierr_
+        goto 111
+      endif
+      if( ierr .ne. 0 ) goto 111
 
       call MPI_IBCAST( gvecs, 3*test_gvec, MPI_INTEGER, pool_root, pool_comm, requests( 2 ), ierr )
-      call MPI_BCAST( ierr, 1, MPI_INTEGER, pool_root, pool_comm, ierr_ )
-      if( ierr .ne. 0 .or. ierr_ .ne. 0 ) then
-        call MPI_CANCEL( requests( 1 ) , ierr )
-        call MPI_CANCEL( requests( 2 ) , ierr )
-        ierr = 5
-        return
-      endif
+      if( ierr .ne. 0 ) goto 111
 
 #endif
 
@@ -1891,7 +1955,7 @@ module ocean_qe54_files
 
 
     call MPI_WAITALL( nr, requests, MPI_STATUSES_IGNORE, ierr )
-    if( ierr .ne. 0 ) return
+    if( ierr .ne. 0 ) goto 111
 
     deallocate( cmplx_wvfn, requests )
 
@@ -1916,6 +1980,15 @@ module ocean_qe54_files
 
     write(1000+myid,*) '***Finishing k-point: ', ikpt, ispin
     call MPI_BARRIER( pool_comm, ierr )
+    return
+
+111 continue
+    ! Keep local and caller buffers alive until MPI terminates the job.
+    write(6,*) 'ERROR: qe54_read_at_kpt', ierr
+#ifdef MPI
+    call MPI_ABORT( inter_comm, ierr, ierr_ )
+#endif
+    stop 1
 
   end subroutine qe54_read_at_kpt
 

@@ -29,12 +29,11 @@ module prep_wvfn
    subroutine prep_wvfn_driver( ierr )
     use OCEAN_mpi
     use prep_system, only : system_parameters, params, psys, prep_system_ikpt2kvec, calcParams, &
-                            calculation_parameters, prep_system_umklapp
+                            calculation_parameters
     use ocean_mpi, only : myid, root, comm
     use ocean_dft_files, only : odf_is_my_kpt, odf_return_my_bands, odf_nprocPerPool, odf_poolID, &
                                 ODF_VALENCE, ODF_CONDUCTION, odf_universal2KptandSpin, &
-                                odf_get_ngvecs_at_kpt, odf_read_at_kpt_split, odf_npool, &
-                                odf_getBandsForPoolID
+                                odf_get_ngvecs_at_kpt, odf_read_at_kpt_split, odf_npool
     use ocean_cks, only : ocean_cks_build, ocean_cks_nsites, ocean_cks_writeCksHolders, &
                           ocean_cks_makeCksHolders, ocean_cks_doLegacyCks
     use screen_opf, only : screen_opf_largestLMNproj
@@ -55,10 +54,10 @@ module prep_wvfn
 
     integer :: ispin, ikpt, nprocPool, nuni, iuni, npool, nsites
     integer :: valBands, conBands, ngvecs(2), odf_flag, totConBands
-    integer :: nG, nbands, fftGrid(3), allBands, nX, vType, cType, totValBands, myConBandStart, myValBandStart
+    integer :: nG, nbands, fftGrid(3), allBands, nX, vType, cType, totValBands
     integer :: umklapp(3)
 
-    integer :: conFH, valFH, fileHandle, poolID, i, iband, bandChunk, omp_threads, kStride
+    integer :: conFH, valFH, fileHandle, poolID, i, iband, bandChunk, omp_threads
     logical :: is_kpt, wantCKS, wantU2, addShift, wantLegacy, wantTmels
 
 !$  integer, external :: omp_get_max_threads
@@ -118,20 +117,12 @@ module prep_wvfn
     endif
 
 
-    kStride = odf_npool()
-    call odf_universal2KptandSpin( 1, ikpt, ispin )
-    if( ispin .gt. 1 ) ikpt = ikpt + params%nkpts
-
-    myConBandStart = 1
-    do i = 0, odf_poolID() - 1
-      myConBandStart = myConBandStart + odf_getBandsForPoolID( i, ODF_CONDUCTION )
-    enddo
     totValBands = params%brange(2) - params%brange(1) + 1
-    totConBAnds = params%brange(4) - params%brange(3) + 1
+    totConBands = params%brange(4) - params%brange(3) + 1
 
     if( wantTmels ) then
-      write(myid+1000,*) totValBands, totConBands, conBands, myConBandStart, nuni, ikpt, kStride
-      call ocean_tmels_open( totValBands, totConBands, conBands, myConBandStart, nuni, ikpt, kStride, ierr )
+      call ocean_tmels_open( ierr )
+      if( ierr .ne. 0 ) return
     endif
 
     do iuni = 1, nuni
@@ -173,55 +164,40 @@ module prep_wvfn
           return
         endif
 
-        ! Check for Umklapp -- if the actual k-point was outside [0,1] (or maybe [-1,1])
-        ! the calculated k-point was *not* made at the requested k-point, but was shifted
-        ! to be inside the BZ
-        call prep_system_umklapp( ikpt, .false., umklapp )
-        if( umklapp(1) .ne. 0 .or. umklapp(2) .ne. 0 .or. umklapp(3) .ne. 0 ) then
+        ! Restore the plane-wave indices using the shifts recorded by DFT.
+        umklapp(:) = params%umklapp( :, 1, ikpt )
+        if( any( umklapp .ne. 0 ) ) then
           do i = 1, ngvecs(1)
             valGvecs(:,i) = valGvecs(:,i) - umklapp(:)
           enddo
         endif
-        call prep_system_umklapp( ikpt, .true., umklapp )
-        if( umklapp(1) .ne. 0 .or. umklapp(2) .ne. 0 .or. umklapp(3) .ne. 0 ) then
+        umklapp(:) = params%umklapp( :, 2, ikpt )
+        if( any( umklapp .ne. 0 ) ) then
           do i = 1, ngvecs(2)
             conGvecs(:,i) = conGvecs(:,i) - umklapp(:)
           enddo
         endif
 
-        ! If doing TMELS for valence, start by figuring that out
-        ! A) possibly at the same time as read in redistribute slices of G-points?
-        ! but then also need to ensure uniformity of G
-        ! B) Everybody gets the occupied states, possibly band by band, and then calculates
-        ! the tmels for only their subset of unoccupied states  <----
-
         if( wantTmels ) then
-          totValBands = params%brange(2) - params%brange(1) + 1
-          ! If we have more than one proc per k-point, share the valence bands
-          if( odf_nprocPerPool() .gt. 1 ) then
-            myValBandStart = 1
-            allocate( spareValUofG( ngvecs(1), totValBands ) )
+          ! Each rank pairs all valence bands with its local conduction bands.
+          if( nprocPool .gt. 1 ) then
+            allocate( spareValUofG( ngvecs(1), totValBands ), stat=ierr )
+            if( ierr .ne. 0 ) return
             call shareValence( valUofG, spareValUofG, ierr )
             if( ierr .ne. 0 ) return
-            call ocean_tmels_calc( ikpt, ispin, totValBands, conBands, valGvecs, conGvecs, &
-                                   spareValUofG, conUofG, params%nkpts, totValBands, totConBands, &
-                                   myValBandStart, myConBandStart, ierr )
+            call ocean_tmels_calc( ikpt, ispin, valGvecs, conGvecs, spareValUofG, conUofG, ierr )
+            if( ierr .ne. 0 ) return
             deallocate( spareValUofG )
-        else
-            call ocean_tmels_calc( ikpt, ispin, totValBands, conBands, valGvecs, conGvecs, &
-                                   ValUofG, conUofG, params%nkpts, totValBands, totConBands, &
-                                   myValBandStart, myConBandStart, ierr )
+          else
+            call ocean_tmels_calc( ikpt, ispin, valGvecs, conGvecs, valUofG, conUofG, ierr )
+            if( ierr .ne. 0 ) return
+          endif
         endif
+      else  ! ikpt == 0, the process isn't doing anything
+        ! This makes sure we don't assign pointers to un-allocated arrays
+        allocate( valGvecs( 0, 0 ), conGvecs( 0, 0 ), valUofG( 0, 0 ), conUofG( 0, 0 ) )
+        ngvecs(:) = 0
       endif
-    else  ! ikpt == 0, the process isn't doing anything
-      ! This makes sure we don't assign pointers to un-allocated arrays
-      allocate( valGvecs( 0, 0 ), conGvecs( 0, 0 ), valUofG( 0, 0 ), conUofG( 0, 0 ) )
-      if( wantTmels ) then
-        call ocean_tmels_calc( ikpt, ispin, totValBands, conBands, valGvecs, conGvecs, &
-                               spareValUofG, conUofG, params%nkpts, totValBands, totConBands, &
-                               myValBandStart, myConBandStart, ierr )
-      endif
-    endif
 
     ! Loop over conversion
     gvecPointer => valGvecs
@@ -379,6 +355,7 @@ module prep_wvfn
 
     if (wantTmels) then
       call ocean_tmels_close(ierr)
+      if (ierr .ne. 0) return
       if (wantLegacy) call ocean_tmels_legacy(totValBands, totConBands, params%nkpts, params%nspin, ierr)
     endif
 
@@ -397,7 +374,7 @@ module prep_wvfn
   !> Prepares wavefuctions on a non-uniform grid.
   subroutine irregular_prep_wvfn_driver( ikpt, ispin, nG, gvecPointer, UofGPointer, nbands, allBands, nX, fileHandle, &
                   odf_flag, UofX2, ierr )
-    use prep_system, only : system_parameters, params, prep_system_ikpt2kvec, calculation_parameters, prep_system_umklapp
+    use prep_system, only : system_parameters, params, prep_system_ikpt2kvec, calculation_parameters
     integer, intent(in) :: ikpt, ispin, nG, nbands, allBands, nX, fileHandle, odf_flag
     complex(DP), intent(out) :: UofX2(:,:)
     integer, pointer :: gvecPointer(:,:)
@@ -438,7 +415,7 @@ module prep_wvfn
   !> Prepares wavefunctions on a uniform grid
   subroutine regular_prep_wvfn_driver( ikpt, ispin, nG, gvecPointer, UofGPointer, nbands, allBands, nX, fileHandle, &
                   odf_flag, UofX, UofX2, ierr )
-    use prep_system, only : system_parameters, params, prep_system_ikpt2kvec, calculation_parameters, prep_system_umklapp
+    use prep_system, only : system_parameters, params, prep_system_ikpt2kvec, calculation_parameters
     integer, intent(in) :: ikpt, ispin, nG, nbands, allBands, nX, fileHandle, odf_flag
     complex(DP), intent(out) :: UofX(:,:,:,:), UofX2(:,:)
 
@@ -1121,7 +1098,7 @@ module prep_wvfn
 #ifdef MPI_F08
                           MPI_Datatype, &
 #endif
-                          MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_STATUS_IGNORE, myid, MPI_STATUS_SIZE, MPI_INFO_NULL
+                          MPI_DOUBLE_COMPLEX, MPI_OFFSET_KIND, MPI_STATUS_IGNORE, myid, MPI_STATUS_SIZE, MPI_INFO_NULL, MPI_SEND
 
     integer, intent( in ) :: ikpt, ispin, fileHandle
     complex(DP), intent( in ) :: UofX2(:,:)
@@ -1200,7 +1177,7 @@ module prep_wvfn
       endif
     else
       do ib = 1, nb
-        call MPI_SEND( UofX2( :, ib ), myx, MPI_DOUBLE_COMPLEX, 0, 1, poolComm, MPI_STATUS_IGNORE, ierr )
+        call MPI_SEND( UofX2( :, ib ), myx, MPI_DOUBLE_COMPLEX, 0, 1, poolComm, ierr )
         if( ierr .ne. 0 ) return
       enddo
     endif
@@ -1610,9 +1587,9 @@ module prep_wvfn
   ! everybody (that is working on this k-point) gets a complete copy (all bands) of the valence
   subroutine shareValence( valUofG, spareValUofG, ierr )
 #ifdef MPI_F08
-    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_COMM
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_COMM, MPI_BCAST
 #else
-    use ocean_mpi, only : MPI_DOUBLE_COMPLEX
+    use ocean_mpi, only : MPI_DOUBLE_COMPLEX, MPI_BCAST
 #endif
     use ocean_dft_files, only : odf_poolComm, odf_nprocPerPool, odf_poolID, odf_getBandsForPoolID, ODF_VALENCE
     complex(DP), intent( in ) :: valUofG( :, : )
@@ -1643,6 +1620,7 @@ module prep_wvfn
                       i, myComm, ierr )
       if( ierr .ne. 0 ) return
 
+      iband = iband + nbands
     enddo
 
 

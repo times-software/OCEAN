@@ -47,7 +47,8 @@ module screen_chi0
       call ocean_quadrature_loadLegendre( N, tempEnergies, tempWeight, ierr )
       if( ierr .ne. 0 ) return
 
-      call buildEnergies( N, tempEnergies, tempWeight )
+      call buildEnergies( N, tempEnergies, tempWeight, ierr )
+      if( ierr .ne. 0 ) return
 
 !      if( ierr .ne. 0 ) return
 !      do i = 1, NImagEnergies
@@ -67,7 +68,8 @@ module screen_chi0
     call MPI_BCAST( NImagEnergies, 1, MPI_INTEGER, root, comm, ierr )
     if( ierr .ne. 0 ) return
     if( myid .ne. root ) then
-      allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ) )
+      allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ), STAT=ierr )
+      if( ierr .ne. 0 ) return
     endif
     call MPI_BCAST( imagEnergies, NImagEnergies, MPI_DOUBLE_PRECISION, root, comm, ierr )
     if( ierr .ne. 0 ) return
@@ -78,11 +80,12 @@ module screen_chi0
     is_init = .true.
   end subroutine screen_chi0_init
 
-  subroutine fullBuildEnergies( N, tempE, tempW )
+  subroutine fullBuildEnergies( N, tempE, tempW, ierr )
     use ocean_constants, only : pi_dp
     use screen_energy, only : geodiff
     use screen_system, only : params
 
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: N
     real(DP), intent( in ) :: tempE(:), tempW(:)
 
@@ -91,7 +94,8 @@ module screen_chi0
 
     su = 0.0_DP
     NImagEnergies = 2*N
-    allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ) )
+    allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     do i = 1, N
       imagEnergies( i ) = geodiff * ( 1.0_DP + tempE( i ) ) / 2.0_DP
       su = su + tempW( i )
@@ -108,10 +112,11 @@ module screen_chi0
 
   end subroutine
 
-  subroutine halfBuildEnergies( N, tempE, tempW )
+  subroutine halfBuildEnergies( N, tempE, tempW, ierr )
     use ocean_constants, only : pi_dp
     use screen_energy, only : geodiff
     use screen_system, only : params
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: N
     real(DP), intent( in ) :: tempE(:), tempW(:)
 
@@ -120,7 +125,8 @@ module screen_chi0
 
     su = 0.0_DP
     NImagEnergies = N
-    allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ) )
+    allocate( imagEnergies( NImagEnergies ), weightImagEnergies( NImagEnergies ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     do i = 1, NImagEnergies
       imagEnergies( i ) = ( 1.0_DP + tempE( i ) ) / 2.0_DP
       su = su + tempW( i )
@@ -135,8 +141,9 @@ module screen_chi0
 
   end subroutine halfBuildEnergies
 
-  subroutine buildEnergies( N, tempE, tempW )
+  subroutine buildEnergies( N, tempE, tempW, ierr )
     use screen_system, only : screen_system_chi0Integrand
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: N
     real(DP), intent( in ) :: tempE(:), tempW(:)
     character(len=4) :: integrand
@@ -146,12 +153,12 @@ module screen_chi0
     
       case ('half')
         write(6,*) '  Using half integrand approximation'
-        call halfBuildEnergies( N, tempE, tempW )
+        call halfBuildEnergies( N, tempE, tempW, ierr )
       case ('full')
-        call fullBuildEnergies( N, tempE, tempW )
+        call fullBuildEnergies( N, tempE, tempW, ierr )
       case default
         write(6,*) '  Using half integrand approximation by default'
-        call halfBuildEnergies( N, tempE, tempW )
+        call halfBuildEnergies( N, tempE, tempW, ierr )
     end select
   end subroutine
 
@@ -381,8 +388,9 @@ module screen_chi0
     real(DP), allocatable :: tchi(:,:)
 
     i = size( chi )
-    allocate( tchi( size(chi,2), size(chi,1) ) )
-    tchi = transpose( chi )
+    allocate( tchi( size(chi,2), size(chi,1) ), STAT=ierr )
+    if( ierr .ne. 0 ) return
+    tchi(:,:) = transpose( chi )
 
 #ifdef MPI
 !    if( pinfo%myid .ne. pinfo%root ) then
@@ -506,9 +514,11 @@ module screen_chi0
       if( MyWvfn%isSplit ) then
         call MPI_ISEND( MyWvfn%real_wvfn, i, MPI_DOUBLE_PRECISION, j, TagWvfn, pinfo%comm, &
                         spareWvfnSends(j), ierr )
+        if( ierr .ne. 0 ) return
         if( .not. MyWvfn%isGamma ) then
           call MPI_ISEND( MyWvfn%imag_wvfn, i, MPI_DOUBLE_PRECISION, j, TagWvfnImag, pinfo%comm, &
                           spareWvfnSends(j+pinfo%nprocs), ierr )
+          if( ierr .ne. 0 ) return
         endif
       else
         call MPI_ISEND( MyWvfn%wvfn, i, MPI_DOUBLE_COMPLEX, j, TagWvfn, pinfo%comm, &
@@ -519,8 +529,10 @@ module screen_chi0
 
 
       call MPI_WAIT( spareWvfnRecvs(id), MPI_STATUS_IGNORE, ierr )
+      if( ierr .ne. 0 ) return
       if( MyWvfn%isSplit .and. .not. MyWvfn%isGamma ) then
         call MPI_WAIT( spareWvfnRecvs(id+pinfo%nprocs), MPI_STATUS_IGNORE, ierr )
+        if( ierr .ne. 0 ) return
       endif
       call MPI_BARRIER( pinfo%comm, ierr )
       if( ierr .ne. 0 ) return
@@ -553,8 +565,10 @@ module screen_chi0
       curPts = curPts + spareWavefunctions(id)%mypts
 
       call MPI_WAIT( spareWvfnSends(j), MPI_STATUS_IGNORE, ierr )
+      if( ierr .ne. 0 ) return
       if( MyWvfn%isSplit .and. .not. MyWvfn%isGamma ) then
         call MPI_WAIT( spareWvfnSends(j+pinfo%nprocs), MPI_STATUS_IGNORE, ierr )
+        if( ierr .ne. 0 ) return
       endif
       call screen_wvfn_kill( spareWavefunctions( id ) )
     enddo
@@ -603,9 +617,11 @@ module screen_chi0
       if( MyWvfn%isSplit ) then
         call MPI_ISEND( MyWvfn%real_wvfn, i, MPI_DOUBLE_PRECISION, j, TagWvfn, pinfo%comm, &
                         spareWvfnSends(j), ierr )
+        if( ierr .ne. 0 ) return
         if( .not. MyWvfn%isGamma ) then
           call MPI_ISEND( MyWvfn%imag_wvfn, i, MPI_DOUBLE_PRECISION, j, TagWvfnImag, pinfo%comm, &
                           spareWvfnSends(j+pinfo%nprocs), ierr )
+          if( ierr .ne. 0 ) return
         endif
       else
         call MPI_ISEND( MyWvfn%wvfn, i, MPI_DOUBLE_COMPLEX, j, TagWvfn, pinfo%comm, &
@@ -614,8 +630,10 @@ module screen_chi0
       endif
 !\JTV
       call MPI_WAIT( spareWvfnRecvs(id), MPI_STATUS_IGNORE, ierr )
+      if( ierr .ne. 0 ) return
       if( MyWvfn%isSplit .and. .not. MyWvfn%isGamma ) then
         call MPI_WAIT( spareWvfnRecvs(id+pinfo%nprocs), MPI_STATUS_IGNORE, ierr )
+        if( ierr .ne. 0 ) return
       endif
       call MPI_BARRIER( pinfo%comm, ierr )
       if( ierr .ne. 0 ) return
@@ -647,8 +665,10 @@ module screen_chi0
 
       curPts = curPts + spareWavefunctions(id)%mypts
       call MPI_WAIT( spareWvfnSends(j), MPI_STATUS_IGNORE, ierr )
+      if( ierr .ne. 0 ) return
       if( MyWvfn%isSplit .and. .not. MyWvfn%isGamma ) then
         call MPI_WAIT( spareWvfnSends(j+pinfo%nprocs), MPI_STATUS_IGNORE, ierr )
+        if( ierr .ne. 0 ) return
       endif
       call screen_wvfn_kill( spareWavefunctions( id ) )
     enddo
@@ -800,8 +820,10 @@ module screen_chi0
     real(DP), allocatable :: temp(:,:,:)
     real(DP), allocatable :: ReGreen(:,:,:), ImGreen(:,:,:), ReEnergyDenom(:,:,:), ImEnergyDenom(:,:,:)
     real(DP) :: pref, denr, deni, spinfac, pref2
+    integer :: allocErr, threadErr
     integer :: Lpts, Rpts, nbands, nKptsAndSpin, ispin, ikpt, iband, it, i, j, iks, ib, ibstop, ii, jj, energyDim
     integer :: ichunk, jchunk, istart, istop, jstart, jstop, NRchunks, NLchunks, nthreads, nthreads2, iwidth
+    integer :: ntiles
     integer :: isleep
     integer, parameter :: icSize = 16
     integer, parameter :: jcSize = 16
@@ -809,7 +831,7 @@ module screen_chi0
     integer :: bandBuf
     complex(DP), parameter :: cone = 1.0_DP
     logical :: ompNested
-!$  integer, external :: omp_get_max_threads
+!$  integer, external :: omp_get_max_threads, omp_get_thread_limit
 !$  logical, external :: omp_get_nested
 
 !dir$ attributes align:64 :: ReGreen, ImGreen, ReEnergyDenom, ImEnergyDenom, temp
@@ -842,9 +864,14 @@ module screen_chi0
     ompNested = .false.
 !$  ompNested = omp_get_nested()
     if( nthreads .gt. 2 .and. mod( nthreads, 2 ) .eq. 0 .and. ompNested ) then
-      nthreads = nthreads / 2
-      nthreads2 = 2
       bandBuf = 16
+    endif
+    ! Use child workers only when tiles cannot fill the configured thread budget.
+!$  nthreads = min( nthreads, omp_get_thread_limit() )
+    ntiles = NRchunks * NLchunks
+    if( ntiles .lt. nthreads ) then
+      nthreads2 = nthreads / ntiles
+      nthreads = ntiles
     endif
 #ifdef PRINTLOG
 !$    write(1000+myid,*) 'OMP: ', nthreads, nthreads2
@@ -853,7 +880,7 @@ module screen_chi0
 
     allocate( & !ReGreen( jcSize, icSize, NImagEnergies ), ImGreen( jcSize, icSize, NImagEnergies ), &
               ReEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ), &
-              ImEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ) )
+              ImEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ), STAT=ierr )
 !    allocate( temp( jcSize, icSize, 8 ), STAT=ierr )
     if( ierr .ne. 0 ) return
 
@@ -864,27 +891,26 @@ module screen_chi0
 !$OMP& PRIVATE( ispin, ikpt, iks, iband, it, denr, deni ) &
 !$OMP& FIRSTPRIVATE( pref )
 
-!$OMP DO COLLAPSE( 2 ) SCHEDULE( STATIC )
+!$OMP DO COLLAPSE( 3 ) SCHEDULE( STATIC )
     do ispin = 1, params%nspin
       do ikpt = 1, params%nkpts
 !        iks = iks + 1
-        iks = ikpt + ( ispin - 1 ) * params%nkpts
-        do iband = 1, nbands
-          denr = mu_ryd - energies( iband, ikpt, ispin )
-          do it = 1, NImagEnergies
-            deni = ImagEnergies( it )
-            ReEnergyDenom( iband, it, iks ) = real( pref / cmplx( denr, deni, DP ), DP )
-            ImEnergyDenom( iband, it, iks ) = aimag( pref / cmplx( denr, deni, DP ) )
-          enddo
-        enddo
-        if( nbands .lt. ibstop ) then
-          do it = 1, NImagEnergies
-            do iband = nbands + 1, ibstop
+        do iband = 1, ibstop
+          iks = ikpt + ( ispin - 1 ) * params%nkpts
+          if( iband .le. nbands ) then
+            denr = mu_ryd - energies( iband, ikpt, ispin )
+            do it = 1, NImagEnergies
+              deni = ImagEnergies( it )
+              ReEnergyDenom( iband, it, iks ) = real( pref / cmplx( denr, deni, DP ), DP )
+              ImEnergyDenom( iband, it, iks ) = aimag( pref / cmplx( denr, deni, DP ) )
+            enddo
+          else
+            do it = 1, NImagEnergies
               ReEnergyDenom( iband, it, iks ) = 0.0_DP
               ImEnergyDenom( iband, it, iks ) = 0.0_DP
             enddo
-          enddo
-        endif
+          endif
+        enddo
 
       enddo
     enddo
@@ -893,15 +919,24 @@ module screen_chi0
     call screen_tk_stop( "calcSingleChiBuffer Init" )
 
 
+    allocErr = 0
 !$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( nthreads ) &
-!$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, nthreads2, bandBuf ) &
+!$OMP& SHARED ( allocErr, params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, nthreads2, bandBuf ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, imag_LWvfn, imag_RWvfn, ReEnergyDenom, ImEnergyDenom ) &
 !$OMP& PRIVATE( ispin, ichunk, istart, istop, jchunk, jstart, jstop, iks, ib, ibstop, iband, i, j, it, pref2, ii, jj ) &
-!$OMP& PRIVATE( ReGreen, ImGreen, temp, iwidth, isleep, energyDim )
+!$OMP& PRIVATE( threadErr, ReGreen, ImGreen, temp, iwidth, isleep, energyDim )
 
 
     allocate( ReGreen( jcSize, icSize, NImagEnergies ), ImGreen( jcSize, icSize, NImagEnergies ),  &
-              temp( jcSize, icSize, bandBuf ) )
+              temp( jcSize, icSize, bandBuf ), STAT=threadErr )
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    ! Every thread must either enter or skip the worksharing loops.
+    if( allocErr .eq. 0 ) then
 
 ! Want to divide by ichunk & jchunk to avoid any conflicts on the true chi
     do ispin = 1, params%nspin
@@ -920,6 +955,8 @@ module screen_chi0
 !           call screen_tk_start( "calcSingleChiBuffer Greens" )
 ! !$OMP END SINGLE NOWAIT
 
+    ! Nested response teams are deferred; enable with -DSCREEN_NESTED_OMP.
+#ifdef SCREEN_NESTED_OMP
 !$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( nthreads2 ) &
 !$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, bandBuf ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, imag_LWvfn, imag_RWvfn, ReEnergyDenom, ImEnergyDenom ) &
@@ -928,11 +965,14 @@ module screen_chi0
 
 
 !$OMP DO SCHEDULE( STATIC )
+#endif
           do it = 1, NImagEnergies
             ReGreen(:,:,it) = 0.0_DP
             ImGreen(:,:,it) = 0.0_DP
           enddo
-!$OMP END DO NOWAIT
+#ifdef SCREEN_NESTED_OMP
+!$OMP END DO
+#endif
 
           jstart = ( jchunk - 1 ) * jcSize + 1
           jstop = min( jchunk * jcSize, Lpts )
@@ -945,29 +985,43 @@ module screen_chi0
 
 ! Possibly re-write the above without the explicit mem copy, but eh?
               if( present( imag_LWvfn ) ) then
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC )
+#endif
               do iband = ib, ibstop!min(ib+7,nbands)
                 do i = istart, istop
+!$OMP SIMD PRIVATE( j )
                   do j = jstart, jstop
                     temp( j-jstart+1, i-istart+1,iband-ib+1 ) = LWvfn(j,iband,iks) * RWvfn(i,iband,iks)
                   enddo
+!$OMP END SIMD
+!$OMP SIMD PRIVATE( j )
                   do j = jstart, jstop
                     temp( j-jstart+1, i-istart+1,iband-ib+1 ) = temp( j-jstart+1, i-istart+1,iband-ib+1 ) &
                                                               + imag_LWvfn(j,iband,iks) * imag_RWvfn(i,iband,iks)
                   enddo
+!$OMP END SIMD
                 enddo
               enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO 
+#endif
               else
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC )
+#endif
               do iband = ib, ibstop!min(ib+7,nbands)
                 do i = istart, istop
+!$OMP SIMD PRIVATE( j )
                   do j = jstart, jstop
                     temp( j-jstart+1, i-istart+1,iband-ib+1 ) = LWvfn(j,iband,iks) * RWvfn(i,iband,iks)
                   enddo
+!$OMP END SIMD
                 enddo
               enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO 
+#endif
               endif
 
 #if 0
@@ -990,16 +1044,22 @@ module screen_chi0
               ibstop = min( bandBuf, nbands-ib+1)
               energyDim = ( ( ( nbands - 1 ) / bandBuf ) + 1 ) * bandBuf
               !JTV!!! Shouldn't this be ibstop and not bandBuf below?
+#ifdef SCREEN_NESTED_OMP
 !$OMP SINGLE
+#endif
 !              call DGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, bandBuf, 1.0_DP, temp, jcsize * icsize, &
 !                          ReEnergyDenom( ib, 1, iks ), ibstop, 1.0_DP, ReGreen, jcsize * icsize )
               call DGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, ibstop, 1.0_DP, temp, jcsize * icsize, &
                           ReEnergyDenom( ib, 1, iks ), energyDim, 1.0_DP, ReGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE NOWAIT
 !$OMP SINGLE
+#endif
               call DGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, ibstop, 1.0_DP, temp, jcsize * icsize, &
                           ImEnergyDenom( ib, 1, iks ), energyDim, 1.0_DP, ImGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE
+#endif
 
 
 
@@ -1014,7 +1074,9 @@ module screen_chi0
 !          call screen_tk_start( "calcSingleChiBuffer Chi0" )
 ! !$OMP END SINGLE
 
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC )
+#endif
           do i = istart, istop
             do it = 1, NImagEnergies
               pref2 = weightImagEnergies( it )
@@ -1025,11 +1087,15 @@ module screen_chi0
               enddo
             enddo
           enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO
+#endif
 ! !$OMP SINGLE
 !           call screen_tk_stop( "calcSingleChiBuffer Chi0" )
 ! !$OMP END SINGLE
+#ifdef SCREEN_NESTED_OMP
 !$OMP END PARALLEL
+#endif
 !          deallocate( real_LWvfn, imag_LWvfn, real_RWvfn, imag_RWvfn )
 
 #ifdef __INTEL_COMPILER
@@ -1041,8 +1107,13 @@ module screen_chi0
 !$OMP END DO
     enddo
 
-    deallocate( temp, ReGreen, ImGreen )
+    endif
+    if( allocated( temp ) ) deallocate( temp )
+    if( allocated( ReGreen ) ) deallocate( ReGreen )
+    if( allocated( ImGreen ) ) deallocate( ImGreen )
 !$OMP END PARALLEL
+    ierr = allocErr
+    if( ierr .ne. 0 ) return
 
 !    deallocate( temp )
 !    deallocate( ReGreen, ImGreen, ReEnergyDenom, ImEnergyDenom )
@@ -1068,12 +1139,15 @@ module screen_chi0
     real(DP), allocatable :: ReGreen(:,:,:), ImGreen(:,:,:), ReEnergyDenom(:,:,:), ImEnergyDenom(:,:,:)
     real(DP), allocatable, dimension(:,:) :: real_LWvfn, imag_LWvfn, real_RWvfn, imag_RWvfn
     real(DP) :: pref, denr, deni, spinfac, pref2
+    integer :: allocErr, threadErr
     integer :: Lpts, Rpts, nbands, nKptsAndSpin, ispin, ikpt, iband, it, i, j, iks, ib, ibstop, ii, jj
     integer :: ichunk, jchunk, istart, istop, jstart, jstop, NRchunks, NLchunks, nthreads, iwidth
+    integer :: innerthreads, outerthreads
+    integer :: ntiles
     integer, parameter :: icSize = 16
     integer, parameter :: jcSize = 16
     integer, parameter :: bandBuf = 64
-!$  integer, external :: omp_get_max_threads
+!$  integer, external :: omp_get_max_threads, omp_get_thread_limit
 
 !dir$ attributes align:64 :: ReGreen, ImGreen, ReEnergyDenom, ImEnergyDenom, temp
 !dir$ attributes align:64 :: real_LWvfn, imag_LWvfn, real_RWvfn, imag_RWvfn
@@ -1103,7 +1177,7 @@ module screen_chi0
 
     allocate( & !ReGreen( jcSize, icSize, NImagEnergies ), ImGreen( jcSize, icSize, NImagEnergies ), &
               ReEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ), &
-              ImEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ) )
+              ImEnergyDenom( ibstop, NImagEnergies, nKptsAndSpin ), STAT=ierr )
 !    allocate( temp( jcSize, icSize, 8 ), STAT=ierr )
     if( ierr .ne. 0 ) return
 
@@ -1114,27 +1188,26 @@ module screen_chi0
 !$OMP& PRIVATE( ispin, ikpt, iks, iband, it, denr, deni ) &
 !$OMP& FIRSTPRIVATE( pref )
 
-!$OMP DO COLLAPSE( 2 ) SCHEDULE( STATIC )
+!$OMP DO COLLAPSE( 3 ) SCHEDULE( STATIC )
     do ispin = 1, params%nspin
       do ikpt = 1, params%nkpts
 !        iks = iks + 1
-        iks = ikpt + ( ispin - 1 ) * params%nkpts
-        do iband = 1, nbands
-          denr = mu_ryd - energies( iband, ikpt, ispin )
-          do it = 1, NImagEnergies
-            deni = ImagEnergies( it )
-            ReEnergyDenom( iband, it, iks ) = real( pref / cmplx( denr, deni, DP ), DP )
-            ImEnergyDenom( iband, it, iks ) = aimag( pref / cmplx( denr, deni, DP ) )
-          enddo
-        enddo
-        if( nbands .lt. ibstop ) then
-          do it = 1, NImagEnergies
-            do iband = nbands + 1, ibstop
+        do iband = 1, ibstop
+          iks = ikpt + ( ispin - 1 ) * params%nkpts
+          if( iband .le. nbands ) then
+            denr = mu_ryd - energies( iband, ikpt, ispin )
+            do it = 1, NImagEnergies
+              deni = ImagEnergies( it )
+              ReEnergyDenom( iband, it, iks ) = real( pref / cmplx( denr, deni, DP ), DP )
+              ImEnergyDenom( iband, it, iks ) = aimag( pref / cmplx( denr, deni, DP ) )
+            enddo
+          else
+            do it = 1, NImagEnergies
               ReEnergyDenom( iband, it, iks ) = 0.0_DP
               ImEnergyDenom( iband, it, iks ) = 0.0_DP
             enddo
-          enddo
-        endif
+          endif
+        enddo
          
       enddo
     enddo
@@ -1142,19 +1215,37 @@ module screen_chi0
 !$OMP END PARALLEL
     call screen_tk_stop( "calcSingleChiBuffer Init" )
 
-!$  nthreads = OMP_GET_MAX_THREADS()
+    nthreads = 1
+!$  nthreads = min( OMP_GET_MAX_THREADS(), omp_get_thread_limit() )
 !    write(1000+myid,*) 'OMP: ', nthreads
+    ! Use child workers only when tiles cannot fill the configured thread budget.
+    outerthreads = nthreads
+    innerthreads = 1
+    ntiles = NRchunks * NLchunks
+    if( ntiles .lt. nthreads ) then
+      outerthreads = ntiles
+      innerthreads = nthreads / outerthreads
+    endif
 
-!$OMP  PARALLEL DEFAULT( NONE )  &
-!$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies ) &
+    allocErr = 0
+!$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( outerthreads ) &
+!$OMP& SHARED ( allocErr, params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, innerthreads ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, ReEnergyDenom, ImEnergyDenom ) &
 !$OMP& PRIVATE( ispin, ichunk, istart, istop, jchunk, jstart, jstop, iks, ib, ibstop, iband, i, j, it, pref2, ii, jj ) &
 !$OMP& PRIVATE( real_LWvfn, imag_LWvfn, real_RWvfn, imag_RWvfn, iwidth ) &
-!$OMP& PRIVATE( ReGreen, ImGreen, temp )
+!$OMP& PRIVATE( threadErr, ReGreen, ImGreen, temp )
 
 
     allocate( ReGreen( jcSize, icSize, NImagEnergies ), ImGreen( jcSize, icSize, NImagEnergies ),  &
-              temp( jcSize, icSize, bandBuf ) )
+              temp( jcSize, icSize, bandBuf ), STAT=threadErr )
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    ! Every thread must either enter or skip the worksharing loops.
+    if( allocErr .eq. 0 ) then
 
 ! Want to divide by ichunk & jchunk to avoid any conflicts on the true chi
     do ispin = 1, params%nspin
@@ -1171,7 +1262,8 @@ module screen_chi0
 !           call screen_tk_start( "calcSingleChiBuffer Greens" )
 ! !$OMP END SINGLE NOWAIT
 
-!$OMP  PARALLEL DEFAULT( NONE )  &
+#ifdef SCREEN_NESTED_OMP
+!$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( innerthreads ) &
 !$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, ReEnergyDenom, ImEnergyDenom ) &
 !$OMP& PRIVATE( jstart, jstop, iks, ib, ibstop, iband, i, j, it, pref2, ii, jj, iwidth ) &
@@ -1180,11 +1272,14 @@ module screen_chi0
 
 
 !$OMP DO SCHEDULE( STATIC )
+#endif
           do it = 1, NImagEnergies
             ReGreen(:,:,it) = 0.0_DP
             ImGreen(:,:,it) = 0.0_DP
           enddo
-!$OMP END DO NOWAIT
+#ifdef SCREEN_NESTED_OMP
+!$OMP END DO
+#endif
 
           jstart = ( jchunk - 1 ) * jcSize + 1
           jstop = min( jchunk * jcSize, Lpts )
@@ -1193,32 +1288,50 @@ module screen_chi0
           do iks = 1 + (ispin-1)*params%nkpts, ispin*params%nkpts
             do ib = 1, nbands, bandBuf
               ibstop = min( ib+bandBuf-1,nbands )
+#ifdef SCREEN_NESTED_OMP
+!$OMP WORKSHARE
+#endif
               temp(:,:,:) = 0.0_DP
+#ifdef SCREEN_NESTED_OMP
+!$OMP END WORKSHARE
+#endif
   
 
 ! Possibly re-write the above without the explicit mem copy, but eh?
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC )
+#endif
               do iband = ib, ibstop!min(ib+7,nbands)
                 do i = istart, istop
+!$OMP SIMD PRIVATE( j )
                   do j = jstart, jstop
                     temp( j-jstart+1, i-istart+1,iband-ib+1 ) = &
                                ( real(LWvfn(j,iband,iks),DP) * real(RWvfn(i,iband,iks),DP) + &
                                  aimag(LWvfn(j,iband,iks)) * aimag(RWvfn(i,iband,iks)) )
                   enddo
+!$OMP END SIMD
                 enddo
               enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO 
+#endif
 
 
               ibstop = ( ( ( nbands - 1 ) / bandBuf ) + 1 ) * bandBuf
+#ifdef SCREEN_NESTED_OMP
 !$OMP SINGLE
+#endif
               call DGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, bandBuf, 1.0_DP, temp, jcsize * icsize, &
                           ReEnergyDenom( ib, 1, iks ), ibstop, 1.0_DP, ReGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE NOWAIT
 !$OMP SINGLE
+#endif
               call DGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, bandBuf, 1.0_DP, temp, jcsize * icsize, &
                           ImEnergyDenom( ib, 1, iks ), ibstop, 1.0_DP, ImGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE
+#endif
 
               
 
@@ -1233,7 +1346,9 @@ module screen_chi0
 !          call screen_tk_start( "calcSingleChiBuffer Chi0" )
 ! !$OMP END SINGLE
 
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC )
+#endif
           do i = istart, istop
             do it = 1, NImagEnergies
               pref2 = weightImagEnergies( it )
@@ -1244,11 +1359,15 @@ module screen_chi0
               enddo
             enddo
           enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO
+#endif
 ! !$OMP SINGLE
 !           call screen_tk_stop( "calcSingleChiBuffer Chi0" )
 ! !$OMP END SINGLE
+#ifdef SCREEN_NESTED_OMP
 !$OMP END PARALLEL
+#endif
 !          deallocate( real_LWvfn, imag_LWvfn, real_RWvfn, imag_RWvfn )
 
         enddo
@@ -1256,8 +1375,13 @@ module screen_chi0
 !$OMP END DO
     enddo
 
-    deallocate( temp, ReGreen, ImGreen )
+    endif
+    if( allocated( temp ) ) deallocate( temp )
+    if( allocated( ReGreen ) ) deallocate( ReGreen )
+    if( allocated( ImGreen ) ) deallocate( ImGreen )
 !$OMP END PARALLEL
+    ierr = allocErr
+    if( ierr .ne. 0 ) return
 
 !    deallocate( temp )
 !    deallocate( ReGreen, ImGreen, ReEnergyDenom, ImEnergyDenom )
@@ -1283,15 +1407,17 @@ module screen_chi0
     complex(DP), allocatable :: temp(:,:,:)
     complex(DP), allocatable :: CmplGreen(:,:,:), CmplTransGreen(:,:,:), EnergyDenom(:,:,:), NegEnergyDenom(:,:,:)
     real(DP) :: pref, denr, deni, spinfac, pref2
+    integer :: allocErr, threadErr
     integer :: Lpts, Rpts, nbands, nKptsAndSpin, ispin, ikpt, iband, it, i, j, iks, ib, ibstop, ii, jj
     integer :: ichunk, jchunk, istart, istop, jstart, jstop, NRchunks, NLchunks, nthreads, iwidth, ibwidth
     integer :: innerthreads, outerthreads
+    integer :: ntiles
     integer, parameter :: icSize = 16
     integer, parameter :: jcSize = 16
     integer, parameter :: bandBuf = 48
     complex(DP), parameter :: cone = 1.0_DP
     complex(DP), parameter :: czero = 0.0_DP
-!$  integer, external :: omp_get_max_threads
+!$  integer, external :: omp_get_max_threads, omp_get_thread_limit
 
 !dir$ attributes align:64 :: CmplGreen, CmplTransGreen, EnergyDenom, temp
 
@@ -1329,26 +1455,25 @@ module screen_chi0
 !$OMP& PRIVATE( ispin, ikpt, iks, iband, it, denr, deni ) &
 !$OMP& FIRSTPRIVATE( pref )
 
-!$OMP DO COLLAPSE( 2 ) SCHEDULE( STATIC )
+!$OMP DO COLLAPSE( 3 ) SCHEDULE( STATIC )
     do ispin = 1, params%nspin
       do ikpt = 1, params%nkpts
-        iks = ikpt + ( ispin - 1 ) * params%nkpts
-        do iband = 1, nbands
-          denr = mu_ryd - energies( iband, ikpt, ispin )
-          do it = 1, NImagEnergies
-            deni = ImagEnergies( it )
-            EnergyDenom( iband, it, iks ) = pref / cmplx( denr, deni, DP )
-            NegEnergyDenom( iband, it, iks ) = pref / cmplx( denr, -deni, DP )
-          enddo
-        enddo
-        if( nbands .lt. ibwidth ) then
-          do it = 1, NImagEnergies
-            do iband = nbands + 1, ibwidth
+        do iband = 1, ibwidth
+          iks = ikpt + ( ispin - 1 ) * params%nkpts
+          if( iband .le. nbands ) then
+            denr = mu_ryd - energies( iband, ikpt, ispin )
+            do it = 1, NImagEnergies
+              deni = ImagEnergies( it )
+              EnergyDenom( iband, it, iks ) = pref / cmplx( denr, deni, DP )
+              NegEnergyDenom( iband, it, iks ) = pref / cmplx( denr, -deni, DP )
+            enddo
+          else
+            do it = 1, NImagEnergies
               EnergyDenom( iband, it, iks ) = czero
               NegEnergyDenom( iband, it, iks ) = czero
             enddo
-          enddo
-        endif
+          endif
+        enddo
 
       enddo
     enddo
@@ -1358,34 +1483,37 @@ module screen_chi0
 
     nthreads = 1
     innerthreads = 1
-    outerthreads = nthreads
-!$  nthreads = OMP_GET_MAX_THREADS()
+!$  nthreads = min( OMP_GET_MAX_THREADS(), omp_get_thread_limit() )
 !$  if( present(isDiagonal) ) write(1000+myid,*) 'OMP: ', nthreads
-    if( nthreads .gt. NRchunks * NLchunks .and. nthreads .gt. 1 ) then
-!$    call omp_set_nested( .true. )
-      innerthreads = nthreads / ( NRchunks * NLchunks )
-      if( innerthreads .lt. 2 ) innerthreads = 2
-      if( mod( innerthreads, 2 ) .eq. 1 ) innerthreads = innerthreads + 1
-      if( innerthreads .gt. 8 ) innerthreads = 8
-      outerthreads = nthreads / innerthreads
-    else
-!$    call omp_set_nested( .false. )
-      outerthreads = nthreads
-      innerthreads = 1
+    ! Use child workers only when tiles cannot fill the configured thread budget.
+    outerthreads = nthreads
+    ntiles = NRchunks * NLchunks
+    if( ntiles .lt. nthreads ) then
+      outerthreads = ntiles
+      innerthreads = nthreads / outerthreads
     endif
 !$  if( present(isDiagonal) ) write(1000+myid,*) 'OMP: ', innerthreads, outerthreads
 !$  if( present(isDiagonal) ) flush(1000+myid)
     
 
+    allocErr = 0
 !$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( outerthreads )  &
-!$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, innerthreads ) &
+!$OMP& SHARED ( allocErr, params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, innerthreads ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, EnergyDenom, NegEnergyDenom, ibwidth ) &
 !$OMP& PRIVATE( ispin, ichunk, istart, istop, jchunk, jstart, jstop, iks, ib, ibstop, iband, i, j, it, pref2, ii, jj ) &
-!$OMP& PRIVATE( CmplGreen, CmplTransGreen, temp )
+!$OMP& PRIVATE( threadErr, CmplGreen, CmplTransGreen, temp )
 
 
     allocate( CmplGreen( jcSize, icSize, NImagEnergies ), CmplTransGreen( jcSize, icSize, NImagEnergies ),  &
-              temp( jcSize, icSize, bandBuf ) )
+              temp( jcSize, icSize, bandBuf ), STAT=threadErr )
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    ! Every thread must either enter or skip the worksharing loops.
+    if( allocErr .eq. 0 ) then
 
 ! Want to divide by ichunk & jchunk to avoid any conflicts on the true chi
     do ispin = 1, params%nspin
@@ -1400,6 +1528,7 @@ module screen_chi0
           jstart = ( jchunk - 1 ) * jcSize + 1
           jstop = min( jchunk * jcSize, Lpts )
 
+#ifdef SCREEN_NESTED_OMP
 !$OMP  PARALLEL DEFAULT( NONE ) NUM_THREADS( innerthreads ) &
 !$OMP& SHARED ( params, NRchunks, NLchunks, Rpts, Lpts, nbands, NImagEnergies, ibwidth ) &
 !$OMP& SHARED ( chi, spinfac, weightImagEnergies, LWvfn, RWvfn, EnergyDenom, NegEnergyDenom ) &
@@ -1409,16 +1538,21 @@ module screen_chi0
 
 
 !$OMP DO SCHEDULE( STATIC )
+#endif
           do it = 1, NImagEnergies
             CmplGreen(:,:,it) = czero
             CmplTransGreen(:,:,it) = czero
           enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO NOWAIT
 
 
 !$OMP WORKSHARE
+#endif
           temp(:,:,:) = czero
+#ifdef SCREEN_NESTED_OMP
 !$OMP END WORKSHARE
+#endif
 
           do iks = 1 + (ispin-1)*params%nkpts, ispin*params%nkpts
             do ib = 1, nbands, bandBuf
@@ -1426,28 +1560,40 @@ module screen_chi0
 
 
 ! Possibly re-write the above without the explicit mem copy, but eh?
+#ifdef SCREEN_NESTED_OMP
 !$OMP DO SCHEDULE( STATIC ) COLLAPSE( 2 )
+#endif
               do iband = ib, ibstop!min(ib+7,nbands)
                 do i = istart, istop
+!$OMP SIMD PRIVATE( j )
                   do j = jstart, jstop
                     temp( j-jstart+1, i-istart+1,iband-ib+1 ) = &
                                conjg( LWvfn(j,iband,iks) ) * RWvfn(i,iband,iks) 
                   enddo
+!$OMP END SIMD
                 enddo
               enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO 
+#endif
 
 
 !              ibstop = ( ( ( nbands - 1 ) / bandBuf ) + 1 ) * bandBuf
               ibstop = min( bandBuf, nbands-ib+1 )
+#ifdef SCREEN_NESTED_OMP
 !$OMP SINGLE
+#endif
               call ZGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, ibstop, cone, temp, jcsize * icsize, &
                           EnergyDenom( ib, 1, iks ), ibwidth, cone, CmplGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE NOWAIT
 !$OMP SINGLE
+#endif
               call ZGEMM( 'N', 'N', jcsize * icsize, NImagEnergies, ibstop, cone, temp, jcsize * icsize, &
                           NegEnergyDenom( ib, 1, iks ), ibwidth, cone, CmplTransGreen, jcsize * icsize )
+#ifdef SCREEN_NESTED_OMP
 !$OMP END SINGLE
+#endif
 
 
 
@@ -1457,7 +1603,9 @@ module screen_chi0
 
 
 
-!$OMP DO SCHEDULE( STATIC ) COLLAPSE( 2 )
+#ifdef SCREEN_NESTED_OMP
+!$OMP DO SCHEDULE( STATIC )
+#endif
           do i = istart, istop
             do it = 1, NImagEnergies
               pref2 =  weightImagEnergies( it )
@@ -1468,16 +1616,23 @@ module screen_chi0
               enddo
             enddo
           enddo
+#ifdef SCREEN_NESTED_OMP
 !$OMP END DO NOWAIT
 !$OMP END PARALLEL
+#endif
 
         enddo
       enddo
 !$OMP END DO
     enddo
 
-    deallocate( temp, CmplGreen, CmplTransGreen )
+    endif
+    if( allocated( temp ) ) deallocate( temp )
+    if( allocated( CmplGreen ) ) deallocate( CmplGreen )
+    if( allocated( CmplTransGreen ) ) deallocate( CmplTransGreen )
 !$OMP END PARALLEL
+    ierr = allocErr
+    if( ierr .ne. 0 ) return
 
     deallocate( EnergyDenom, NegEnergyDenom )
 

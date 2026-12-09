@@ -1,4 +1,4 @@
-! Copyright (C) 2017 - 2019 OCEAN collaboration
+! Copyright (C) 2017 - 2022, 2026 OCEAN collaboration
 !
 ! This file is part of the OCEAN project and distributed under the terms 
 ! of the University of Illinois/NCSA Open Source License. See the file 
@@ -9,13 +9,15 @@
 !
 !
 module screen_wvfn_converter
-  use AI_kinds, only : DP
+  use AI_kinds, only : DP, I8
+  use FFT_wrapper, only : fft_buffer, FFT_wrapper_allocate, FFT_wrapper_free, FFT_wrapper_alignment
 
   implicit none
   private
 
   type xHolder
-    complex(dp), allocatable :: cUofX(:,:,:,:)
+    complex(dp), pointer, contiguous :: cUofX(:,:,:,:) => null()
+    type( fft_buffer ) :: cBuffer
     real(dp), allocatable :: rUofX(:,:,:,:)
 
     complex(dp), allocatable :: cPgrid(:,:,:,:,:)
@@ -36,7 +38,7 @@ module screen_wvfn_converter
                              screen_paral_NumLocalSites, screen_paral_isMySite
     use screen_system, only : system_parameters, params
     use screen_sites, only : site, pinfo
-    use ocean_dft_files, only : odf_nprocPerPool
+    use ocean_dft_files, only : odf_nprocPerPool, odf_npool
     use ocean_mpi
     use screen_timekeeper, only : screen_tk_start, screen_tk_stop
     
@@ -53,11 +55,45 @@ module screen_wvfn_converter
 
     integer :: isite, i
     integer :: recvSize, siteSize
+#ifdef MPI
+    integer :: nPools
+    integer( MPI_ADDRESS_KIND ) :: tagLimit
+    integer( I8 ) :: maxTag
+    logical :: hasTagLimit
+#endif
 
     ! Step 1 is figuring out wave funtion storage
     ! if we are splitting the wvfns and we don't have real-only/gamma-point routines
     i = 1
     if( params%isSplit .and. .not. params%isGamma ) i = 2
+#ifdef MPI
+    nPools = odf_npool()
+    if( params%nkpts .le. 0 .or. params%nspin .le. 0 .or. nPools .le. 0 ) then
+      if( myid .eq. root ) write(6,*) 'Invalid k-point, spin, or reader-pool count in wavefunction converter'
+      ierr = -1
+      return
+    endif
+
+    ! Predefined attributes are guaranteed on MPI_COMM_WORLD, not the Cartesian comm.
+    call MPI_COMM_GET_ATTR( MPI_COMM_WORLD, MPI_TAG_UB, tagLimit, hasTagLimit, ierr )
+    if( ierr .ne. 0 ) return
+    if( .not. hasTagLimit ) then
+      if( myid .eq. root ) then
+        write(6,*) 'MPI_TAG_UB unavailable in wavefunction converter.'
+        write(6,*) 'Error is programming bug, failed MPI_INIT, or non-funcitoning MPI'
+      endif
+      ierr = -1
+      return
+    endif
+
+    maxTag = ( ( int( params%nkpts, I8 ) * int( params%nspin, I8 ) - 1_I8 ) &
+             / int( nPools, I8 ) ) * int( i, I8 ) + int( i - 1, I8 )
+    if( maxTag .gt. int( tagLimit, I8 ) .or. maxTag .gt. int( huge(0), I8 ) ) then
+      if( myid .eq. root ) write(6,*) 'Wavefunction converter tag exceeds integer or MPI limit:', maxTag, tagLimit
+      ierr = -1
+      return
+    endif
+#endif
     ! This is currently larger than it needs to be
     recvSize = params%nspin * params%nkpts * odf_nprocPerPool() * i
 
@@ -67,7 +103,8 @@ module screen_wvfn_converter
     write(1000+myid,*) 'recvSize, siteSize:', recvSize, siteSize
 #endif
 
-    allocate( recvArray( recvSize, siteSize ) )
+    allocate( recvArray( recvSize, siteSize ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     recvArray(:,:) = MPI_REQUEST_NULL
     i = 0
 
@@ -87,6 +124,7 @@ module screen_wvfn_converter
 
 #ifdef DEBUG
     call MPI_BARRIER( comm, ierr )
+    if( ierr .ne. 0 ) return
     write(6,*) 'Wait on RECVs'
 #endif
 
@@ -186,11 +224,11 @@ module screen_wvfn_converter
 #ifdef MPI_F08
                           MPI_REQUEST, &
 #endif
-                          MPI_DOUBLE_COMPLEX, MPI_DOUBLE_PRECISION, comm
+                          MPI_DOUBLE_COMPLEX, MPI_DOUBLE_PRECISION, MPI_REQUEST_NULL, comm
     use screen_system, only : system_parameters, params
     use screen_sites, only : site
     use screen_wavefunction, only : screen_wvfn, screen_wvfn_returnWavefunctionDims
-    use ocean_dft_files, only : odf_nprocPerPool, odf_getPoolIndex, odf_getBandsForPoolID, odf_returnGlobalID
+    use ocean_dft_files, only : odf_nprocPerPool, odf_npool, odf_getPoolIndex, odf_getBandsForPoolID, odf_returnGlobalID
     integer, intent( in ) :: isite
     type( site ) :: current_site
 #ifdef MPI_F08
@@ -202,12 +240,13 @@ module screen_wvfn_converter
 
 
     integer :: ikpt, ispin, npts, i, j, itag, iwvfn, dims(2)
-    integer :: nprocPerKpt, poolIndex, targetID, num_bands, start_band, poolID
+    integer :: nprocPerKpt, poolIndex, targetID, num_bands, start_band, poolID, nPools
 
 #ifndef MPI
     recv_list(:) = 0
 #else
 
+    recv_list(:) = MPI_REQUEST_NULL
     dims(:) = screen_wvfn_returnWavefunctionDims( current_site%wvfn )
 
 !    write(1000+myid,*) 'Running swl_postSiteRecvs'
@@ -216,26 +255,25 @@ module screen_wvfn_converter
 !    flush(1000+myid)
     
     nprocPerKpt = odf_nprocPerPool()
+    nPools = odf_npool()
 !    npts = size( current_site%wvfn%wvfn, 1 )
     npts = dims(1)
+    ! Match the sender's skipped messages without referencing empty arrays.
+    if( npts .eq. 0 ) return
 
     ! if we are splitting the wvfns and we don't have real-only/gamma-point routines
     iwvfn = 1
     if( params%isSplit .and. .not. params%isGamma ) iwvfn = 2
 
-!    itag = ( isite - 1 ) * params%nkpts * params%nspin * iwvfn
-    
     i = 0
     j = 0
     do ispin = 1, params%nspin
       do ikpt = 1, params%nkpts
         i = i + 1
 
-!        itag = ( isite - 1 ) * ( ikpt + ( ispin - 1 ) * params%nkpts ) &
-!             + ( ispin - 1 ) * params%nkpts + ikpt
-        ! later switch this to incrementing
-        itag = ( isite - 1 ) * params%nkpts * params%nspin * iwvfn &
-             + ( ispin - 1 ) * params%nkpts * iwvfn + ( ikpt - 1 ) * iwvfn
+        ! Source ranks identify pools; sites reuse tags in posting order.
+        itag = int( ( ( int( ispin - 1, I8 ) * int( params%nkpts, I8 ) + int( ikpt - 1, I8 ) ) &
+                    / int( nPools, I8 ) ) * int( iwvfn, I8 ) )
 
         poolIndex = odf_getPoolIndex( ispin, ikpt )
         start_band = 1
@@ -291,6 +329,7 @@ module screen_wvfn_converter
     use screen_paral, only : site_parallel_info, screen_paral_siteIndexID2procID
     use screen_timekeeper, only : screen_tk_start, screen_tk_stop
     use screen_opf
+    use ocean_dft_files, only : odf_npool
 
     type( site_parallel_info ), intent( in ) :: pinfo
     integer, intent( in ) :: ikpt, ispin, ngvecs, nbands, nsites, natoms
@@ -311,7 +350,7 @@ module screen_wvfn_converter
     real(DP) :: kpoints(3), qcart(3), fakeq(3)
 !    integer :: uofxDims(3), boundaries(3,2)
     integer :: isite, j, isend, itag, destID, iwvfn, nthreads
-    integer :: npts, nProcsPerPool, iproc, nbandChunk, iband, nbandUse
+    integer :: npts, nProcsPerPool, iproc, nbandChunk, iband, nbandUse, nPools
     integer :: pts_start, num_pts, band_start, num_band, kpts_start, num_kpts
     integer :: lmin, lmax, nproj, l, nprojSite, nprojMax, itarg
     integer, allocatable :: atomLookup(:,:,:)
@@ -334,6 +373,7 @@ module screen_wvfn_converter
 
     iwvfn = 1
     if( params%isSplit .and. .not. params%isGamma ) iwvfn = 2
+    nPools = odf_npool()
 
     qcart(:) = 0.0_DP
     do j = 1, 3
@@ -342,12 +382,16 @@ module screen_wvfn_converter
 
 
     ! Should be array of screen_wvfn objects
-    allocate( temp_wavefunctions( nsites ) )
-    allocate( atom_wavefunctions( natoms ) )
+    allocate( temp_wavefunctions( nsites ), STAT=ierr )
+    if( ierr .ne. 0 ) return
+    allocate( atom_wavefunctions( natoms ), STAT=ierr )
+    if( ierr .ne. 0 ) return
 
 
     nprocsPerPool = pinfo%nprocs
-    allocate( send_list( nsites * nprocsPerPool * iwvfn ) ) !, typeList( 0:nprocsPerPool, nsites ) )
+    allocate( send_list( nsites * nprocsPerPool * iwvfn ), STAT=ierr ) !, typeList( 0:nprocsPerPool, nsites ) )
+    if( ierr .ne. 0 ) return
+    send_list(:) = MPI_REQUEST_NULL
     isend = 0
 
 
@@ -418,14 +462,17 @@ module screen_wvfn_converter
         if( nprojSite .gt. nprojMax ) nprojMax = nprojSite
 
       enddo
-      allocate( betaMatrix( nprojMax, nbandChunk, natoms ) )
+      allocate( betaMatrix( nprojMax, nbandChunk, natoms ), STAT=ierr )
+      if( ierr .ne. 0 ) return
       allocate( atomLookup( uofx%dims(1), uofx%dims(2), uofx%dims(3) ), &
                 atomVec( 3, uofx%dims(1), uofx%dims(2), uofx%dims(3) ), &
-                umklapp( 3, uofx%dims(1), uofx%dims(2), uofx%dims(3) ) )
+                umklapp( 3, uofx%dims(1), uofx%dims(2), uofx%dims(3) ), STAT=ierr )
+      if( ierr .ne. 0 ) return
       atomLookup(:,:,:) = 0
       call swl_atomMap( uofx%dims, natoms, all_atoms, psys%avecs, atomLookup, atomVec, umklapp )
     else
-      allocate( betaMatrix(0,0,0), atomLookup(0,0,0), atomVec(0,0,0,0), umklapp(0,0,0,0) )
+      allocate( betaMatrix(0,0,0), atomLookup(0,0,0), atomVec(0,0,0,0), umklapp(0,0,0,0), STAT=ierr )
+      if( ierr .ne. 0 ) return
     endif
 
     ! 1. preliminary OPF stuff
@@ -440,8 +487,8 @@ module screen_wvfn_converter
       uofx%isInitGrid = .false.
 
       call screen_tk_start( "swl_DoConvert" )
-!      call swl_doConvert( nbands, ngvecs, input_gvecs, input_uofg, uofx )
-      call swl_doConvert( nbandUse, ngvecs, input_gvecs, input_uofg(:,iband:), uofx )
+!      call swl_doConvert( nbands, ngvecs, input_gvecs, input_uofg, uofx, ierr )
+      call swl_doConvert( nbandUse, ngvecs, input_gvecs, input_uofg(:,iband:), uofx, ierr )
       if( ierr .ne. 0 ) return
       call screen_tk_stop( "swl_DoConvert" )
 
@@ -531,10 +578,9 @@ module screen_wvfn_converter
       call screen_tk_stop( "swl_DoAugment" )
   
       call screen_tk_start( "swl_convertAndSend_Send" )
-!      itag = ( isite - 1 ) * ( ikpt + ( ispin - 1 ) * params%nkpts ) &
-!           + ( ispin - 1 ) * params%nkpts + ikpt
-      itag = ( isite - 1 ) * params%nkpts * params%nspin * iwvfn &
-           + ( ispin - 1 ) * params%nkpts * iwvfn + ( ikpt - 1 ) * iwvfn
+      ! Source ranks identify pools; sites reuse tags in posting order.
+      itag = int( ( ( int( ispin - 1, I8 ) * int( params%nkpts, I8 ) + int( ikpt - 1, I8 ) ) &
+                  / int( nPools, I8 ) ) * int( iwvfn, I8 ) )
       do iproc = 0, nprocsPerPool - 1
         isend = isend + 1
         destID = screen_paral_siteIndexID2procID( pinfo, isite, iproc )
@@ -560,6 +606,7 @@ module screen_wvfn_converter
           if( params%isSplit ) then
             call MPI_ISEND( temp_wavefunctions(isite)%real_wvfn( pts_start, band_start, 1 ), 1, &
                             newType, destID, itag, comm, send_list( isend ), ierr )
+            if( ierr .ne. 0 ) return
             ! only have imaginary components if NOT gamma-point/real-only
             if( .not. params%isGamma ) then
 !              write(1000+myid,'(A,7(1X,I8))') '   Send converted:', destID, itag+1, pts_start, num_pts,  &
@@ -568,12 +615,14 @@ module screen_wvfn_converter
               isend = isend + 1
               call MPI_ISEND( temp_wavefunctions(isite)%imag_wvfn( pts_start, band_start, 1 ), 1, &
                               newType, destID, itag+1, comm, send_list( isend ), ierr )
+              if( ierr .ne. 0 ) return
             endif
           else
 !          call MPI_ISEND( temp_wavefunctions(isite)%wvfn( pts_start, band_start, 1 ), num_pts * num_band, &
 !                          MPI_DOUBLE_COMPLEX, destID, itag, comm, send_list( isend ), ierr )
             call MPI_ISEND( temp_wavefunctions(isite)%wvfn( pts_start, band_start, 1 ), 1, &
                             newType, destID, itag, comm, send_list( isend ), ierr )
+            if( ierr .ne. 0 ) return
           endif
         else
 !          write(6,*) 'Empty!', ikpt, ispin, iproc
@@ -1027,7 +1076,8 @@ module screen_wvfn_converter
 
     ! prep Ylm's
 !    write(6,*) 'YLM'
-    allocate( prefs(0:1000) )
+    allocate( prefs(0:1000), STAT=ierr )
+    if( ierr .ne. 0 ) return
     call getprefs( prefs )
     il = 0
     do l = lmin, lmax
@@ -1083,7 +1133,8 @@ module screen_wvfn_converter
 
         nl = il + 2*l ! no plus 1 because we are adding, ie l=0 we go from 1 to 1, l=1 we go from 2 to 4 (inclusive)
 !        write(6,*) l, il, nl
-        allocate( Smat( nproj, il:nl ), Cmat( nproj, il:nl ), TCmat( il:nl, nproj ) )
+        allocate( Smat( nproj, il:nl ), Cmat( nproj, il:nl ), TCmat( il:nl, nproj ), STAT=ierr )
+        if( ierr .ne. 0 ) return
         do i = il, nl
           do j = 1, nproj
 !            Smat( j, i ) = dot_product( psproj(1:ncutoff,j,l), waveByLM(1:ncutoff,i) )
@@ -1155,7 +1206,8 @@ module screen_wvfn_converter
 
 #ifdef DEBUGFULL
       i = 0
-      allocate(tmpForWrite(nproj))
+      allocate(tmpForWrite(nproj), STAT=ierr )
+      if( ierr .ne. 0 ) return
       do l = lmin, lmax
         do m = -l, l
           i = i + 1
@@ -1333,8 +1385,12 @@ module screen_wvfn_converter
 
         nl = il + 2*l ! no plus 1 because we are adding, ie l=0 we go from 1 to 1, l=1 we go from 2 to 4 (inclusive)
 !        write(6,*) l, il, nl
-        allocate( Smat( nproj, il:nl ), Cmat( nproj, il:nl ) )
-        if( present( imag_wvfn ) ) allocate( imag_Smat( nproj, il:nl ), imag_Cmat( nproj, il:nl ) )
+        allocate( Smat( nproj, il:nl ), Cmat( nproj, il:nl ), STAT=ierr )
+        if( ierr .ne. 0 ) return
+        if( present( imag_wvfn ) ) then
+          allocate( imag_Smat( nproj, il:nl ), imag_Cmat( nproj, il:nl ), STAT=ierr )
+          if( ierr .ne. 0 ) return
+        endif
 
         do i = il, nl
           do j = 1, nproj
@@ -1492,21 +1548,21 @@ module screen_wvfn_converter
           if( params%isGamma ) then
             ! if gamma, don't pass in imag_wvfn
             call realu2_split( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, &
-                               posn, wvfn%real_wvfn(:,iband,1) )
+                               posn, wvfn%real_wvfn(:,iband,1), ierr )
           else
             call realu2_split( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, &
-                               posn, wvfn%real_wvfn(:,iband,1), wvfn%imag_wvfn(:,iband,1) )
+                               posn, wvfn%real_wvfn(:,iband,1), ierr, wvfn%imag_wvfn(:,iband,1) )
           endif
         else
           call realu2( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, &
-                       posn, wvfn%wvfn(:,iband,1) )
+                       posn, wvfn%wvfn(:,iband,1), ierr )
         endif
 
       case('fft2')
         call swl_recpConvert( npts, nbands, uofx%cUofX, bvecs, avecs, qcart, posn, wvfn%wvfn(:,iband,1), ierr )
 
 !        call realu2( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, &
-!                     posn, wavefunctions )
+!                     posn, wavefunctions, ierr )
       case('fft3')
         ! fix the avecs/bvecs to properly convert posn to fractions of lattice vecs
         ierr = 1
@@ -1567,7 +1623,8 @@ module screen_wvfn_converter
   end subroutine swl_DoInterpolate
 
 
-  subroutine swl_doConvert( nbands, ngvecs, gvecs, uofg, uofx )
+  subroutine swl_doConvert( nbands, ngvecs, gvecs, uofg, uofx, ierr )
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: ngvecs, nbands
     integer, intent( in ) :: gvecs( :,: )
     complex(DP), intent( in ) :: uofg( :, : )
@@ -1576,13 +1633,13 @@ module screen_wvfn_converter
     if( uofx%dims(1) .lt. 1 ) return
 
     if( uofx%isReal ) then
-      call swl_doConvertGamma( nbands, ngvecs, gvecs, uofg, uofx%rUofX )
+      call swl_doConvertGamma( nbands, ngvecs, gvecs, uofg, uofx%rUofX, ierr )
     else 
-      call swl_doConvertComplex( nbands, ngvecs, gvecs, uofg, uofx%cUofX )
+      call swl_doConvertComplex( nbands, ngvecs, gvecs, uofg, uofx%cUofX, ierr )
     endif
   end subroutine swl_doConvert
 
-  subroutine swl_doConvertComplex( nbands, ngvecs, gvecs, uofg, uofx )
+  subroutine swl_doConvertComplex( nbands, ngvecs, gvecs, uofg, uofx, ierr )
     use ocean_dft_files, only : odf_isFullStorage
     use FFT_wrapper, only : fft_wrapper_init, fft_obj, FFT_wrapper_single, OCEAN_BACKWARD, &
                             FFT_wrapper_delete
@@ -1591,32 +1648,45 @@ module screen_wvfn_converter
 !    use iso_c_binding
 !    include 'fftw3.f03'
 !#endif
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: ngvecs, nbands
     integer, intent( in ) :: gvecs( :,: )
     complex(DP), intent( in ) :: uofg( :, : )
-    complex(DP), intent( out ) :: uofx( :, :, :, : )
+    complex(DP), contiguous, intent( out ) :: uofx( :, :, :, : )
 !#ifdef __FFTW3
 !    type(C_PTR) :: bplan
     type( fft_obj ), allocatable :: bplan( : )
     integer :: dims(3)
-    integer :: i, j, k, ig, ib
+    integer :: i, j, k, ig, ib, nplans, ialign
 
     dims(1) = size( uofx, 1 )
     dims(2) = size( uofx, 2 )
     dims(3) = size( uofx, 3 )
     if( dims(1) .lt. 1 ) return
-    ! almost certainly need to reverse dims
+    if( nbands .eq. 0 ) return
+
+    ! A shared plan requires equivalent alignment at every band start.
+    ! This is overkill as by construction alignment is preserved to 1024 bytes in excess of the 64 FFTW uses
+    nplans = 1
+    ialign = FFT_wrapper_alignment( uofx(1,1,1,1) )
+    do ib = 2, nbands
+      if( FFT_wrapper_alignment( uofx(1,1,1,ib) ) .ne. ialign ) then
+        nplans = nbands
+        exit
+      endif
+    enddo
 !    bplan = fftw_plan_many_dft( 3, dims, nbands, uofx, 
-    allocate( bplan( nbands ) )
+    allocate( bplan( nplans ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     ib = 1
     call FFT_wrapper_init( dims, bplan( ib ), uofx(:,:,:,ib), 1000+myid )
-    do ib = 2, nbands
+    do ib = 2, nplans
       call FFT_wrapper_init( dims, bplan( ib ), uofx(:,:,:,ib) )
     enddo
     
 #ifdef __FFTW3
-!$OMP PARALLEL DO DEFAULT( NONE ) &
-!$OMP SHARED( nbands, dims, ngvecs, gvecs, uofx, uofg, bplan ) &
+!$OMP PARALLEL DO DEFAULT( NONE ) SCHEDULE( STATIC ) &
+!$OMP SHARED( nbands, dims, ngvecs, gvecs, uofx, uofg, bplan, nplans ) &
 !$OMP PRIVATE( ib, ig, i, j, k )
 #endif
     do ib = 1, nbands
@@ -1646,7 +1716,7 @@ module screen_wvfn_converter
       endif
       
 
-      call  FFT_wrapper_single( uofx(:,:,:,ib), OCEAN_BACKWARD, bplan(ib), .false. )
+      call  FFT_wrapper_single( uofx(:,:,:,ib), OCEAN_BACKWARD, bplan(min(ib,nplans)), .false. )
 !    enddo
 
 !    do j = 1, nbands
@@ -1659,7 +1729,7 @@ module screen_wvfn_converter
 !$OMP END PARALLEL DO
 #endif
     
-    do ib = 1, nbands
+    do ib = 1, nplans
       call FFT_wrapper_delete( bplan( ib ) )
     enddo
     deallocate( bplan )
@@ -1670,7 +1740,7 @@ module screen_wvfn_converter
 !#endif
   end subroutine swl_doConvertComplex
 
-  subroutine swl_doConvertGamma( nbands, ngvecs, gvecs, uofg, uofx )
+  subroutine swl_doConvertGamma( nbands, ngvecs, gvecs, uofg, uofx, ierr )
     use ocean_dft_files, only : odf_isFullStorage
     use FFT_wrapper, only : fft_wrapper_init, fft_obj, FFT_wrapper_single, OCEAN_BACKWARD, &
                             FFT_wrapper_delete
@@ -1679,15 +1749,18 @@ module screen_wvfn_converter
 !    use iso_c_binding
 !    include 'fftw3.f03'
 !#endif
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: ngvecs, nbands
     integer, intent( in ) :: gvecs( :,: )
     complex(DP), intent( in ) :: uofg( :, : )
     real(DP), intent( out ) :: uofx( :, :, :, : )
 !#ifdef __FFTW3
-    complex(DP), allocatable :: tempC(:,:,:)
+    complex(DP), pointer, contiguous :: tempC(:,:,:)
+    type( fft_buffer ) :: tempBuffer
 !    type(C_PTR) :: bplan
     type(fft_obj) :: bplan
 
+    integer :: allocErr, threadErr
     integer :: dims(3)
     integer :: i, j, k, ig, ib
 
@@ -1695,10 +1768,11 @@ module screen_wvfn_converter
     dims(2) = size( uofx, 2 )
     dims(3) = size( uofx, 3 )
     if( dims(1) .lt. 1 ) return
-    ! almost certainly need to reverse dims
 !    bplan = fftw_plan_many_dft( 3, dims, nbands, uofx, 
 
-    allocate( tempC( dims(1), dims(2), dims(3) ) )
+    call FFT_wrapper_allocate( dims, tempBuffer, ierr )
+    if( ierr .ne. 0 ) return
+    tempC(1:dims(1),1:dims(2),1:dims(3)) => tempBuffer%data
 #if 0
 
     do ib = 1, nbands
@@ -1730,12 +1804,22 @@ module screen_wvfn_converter
 
 
 #ifdef __FFTW3
-!$    deallocate( tempC )
+    allocErr = 0
+!$    call FFT_wrapper_free( tempBuffer )
+!$    nullify( tempC )
 !$OMP PARALLEL DEFAULT( NONE ) &
-!$OMP SHARED( bplan, nbands, ngvecs, dims, uofg, uofx, gvecs ) &
-!$OMP PRIVATE( ib, ig, i, j, k, tempC )
-!$    allocate( tempC( dims(1), dims(2), dims(3) ) )
-!$OMP DO
+!$OMP SHARED( bplan, nbands, ngvecs, dims, uofg, uofx, gvecs, allocErr ) &
+!$OMP PRIVATE( ib, ig, i, j, k, tempC, tempBuffer, threadErr )
+!$    call FFT_wrapper_allocate( dims, tempBuffer, threadErr )
+!$    if( threadErr .eq. 0 ) tempC(1:dims(1),1:dims(2),1:dims(3)) => tempBuffer%data
+!$    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+!$      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+!$    endif
+!$OMP BARRIER
+!$    if( allocErr .eq. 0 ) then
+!$OMP DO SCHEDULE( STATIC )
 #endif
     do ib = 1, nbands
       tempC(:,:,:) = 0.0_DP
@@ -1774,10 +1858,14 @@ module screen_wvfn_converter
     enddo
 #ifdef __FFTW3
 !$OMP END DO
-    deallocate( tempC )
+!$    endif
+    call FFT_wrapper_free( tempBuffer )
+    nullify( tempC )
 !$OMP END PARALLEL
+    ierr = allocErr
 #else
-    deallocate( tempC )
+    call FFT_wrapper_free( tempBuffer )
+    nullify( tempC )
 #endif
 
 !    call fftw_destroy_plan( bplan )
@@ -1813,8 +1901,10 @@ module screen_wvfn_converter
                 uofx%isInitGrid( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), STAT=ierr )
     else
       uofx%isReal = .false.
-      allocate( uofx%cUofX( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
-                uofx%cPgrid( i, uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
+      call FFT_wrapper_allocate( [uofx%dims,nbands], uofx%cBuffer, ierr )
+      if( ierr .ne. 0 ) return
+      uofx%cUofX(1:uofx%dims(1),1:uofx%dims(2),1:uofx%dims(3),1:nbands) => uofx%cBuffer%data
+      allocate( uofx%cPgrid( i, uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), &
                 uofx%isInitGrid( uofx%dims(1), uofx%dims(2), uofx%dims(3), nbands ), STAT=ierr )
     endif
 
@@ -1823,7 +1913,8 @@ module screen_wvfn_converter
   subroutine swl_cleanUofX( uofx )  
     type( xHolder ), intent( inout ) :: uofx
 
-    if( allocated( uofx%cUofX ) ) deallocate ( uofx%cUofX )
+    call FFT_wrapper_free( uofx%cBuffer )
+    nullify( uofx%cUofX )
     if( allocated( uofx%rUofX ) ) deallocate ( uofx%rUofX )
     if( allocated( uofx%cPgrid ) ) deallocate ( uofx%cPgrid )
     if( allocated( uofx%rPgrid ) ) deallocate ( uofx%rPgrid )
@@ -2326,6 +2417,7 @@ module screen_wvfn_converter
 
     real(DP) :: R, dx, dy, dz, rvec(3), invAvecs(3,3)
     integer :: dims(3), ib, ip, i, j, iy, iz, iyy, izz, offset
+    integer :: allocErr, threadErr
 
     allocate( pointMap( 3, npts ), distanceMap( 3, npts ), stat=ierr )
     if( ierr .ne. 0 ) return
@@ -2352,10 +2444,11 @@ module screen_wvfn_converter
 
 !    if( iband .eq. 1 ) write(1000+myid,'(A,3(I8,1X))') 'x-dims', dims(:)
 
+    allocErr = 0
 !$OMP PARALLEL DEFAULT( NONE ) &
 !$OMP SHARED( order, nbands, npts, pointMap, offset, dx, dy, dz, isInitGrid, uofx, Pgrid ) &
-!$OMP SHARED( wvfn, distanceMap, iband, dims, posn, invAvecs ) &
-!$OMP PRIVATE( P, QGrid, Q, RGrid ) &
+!$OMP SHARED( wvfn, distanceMap, iband, dims, posn, invAvecs, allocErr ) &
+!$OMP PRIVATE( P, QGrid, Q, RGrid, threadErr ) &
 !$OMP PRIVATE( ib, ip, iz, iy, izz, iyy, R, j, i ) &
 !$OMP PRIVATE( rvec )
 
@@ -2392,8 +2485,15 @@ module screen_wvfn_converter
 ! $OMP PRIVATE( P, QGrid, Q, RGrid ) &
 ! $OMP PRIVATE( ib, ip, iz, iy, izz, iyy, R )
 
-    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order) )
-!    if( ierr .ne. 0 ) return
+    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order), STAT=threadErr )
+    ! All threads must make the same decision before the band worksharing loop.
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    if( allocErr .eq. 0 ) then
 
 !$OMP DO SCHEDULE( STATIC )
     do ib = 1, nbands
@@ -2455,8 +2555,13 @@ module screen_wvfn_converter
     enddo ! ib
 !$OMP END DO NOWAIT
 
-    deallocate( P, Q, Qgrid, Rgrid )
+    endif
+    if( allocated( P ) ) deallocate( P )
+    if( allocated( Q ) ) deallocate( Q )
+    if( allocated( Qgrid ) ) deallocate( Qgrid )
+    if( allocated( Rgrid ) ) deallocate( Rgrid )
 !$OMP END PARALLEL
+    ierr = allocErr
 
     deallocate( pointMap, distanceMap )
 !    deallocate( P, Q, QGrid, RGrid, pointMap, distanceMap )
@@ -2490,6 +2595,7 @@ module screen_wvfn_converter
     complex(DP) :: R, C
     real(DP) :: dx, dy, dz, rvec(3), phse, invAvecs(3,3)
     integer :: dims(3), ib, ip, i, j, iy, iz, iyy, izz, offset
+    integer :: allocErr, threadErr
 
 
     allocate( pointMap( 3, npts ), distanceMap( 3, npts ), phase( npts ), stat=ierr )
@@ -2557,11 +2663,28 @@ module screen_wvfn_converter
     ! The amount of computation and data fetching is greatly reduced if we can re-use, and the 
     ! re-used array is in order (whereas sometimes we'll wander around the PBC of the Bloch functions).
 !    allocate( isInitGrid( dims(1), dims(2), dims(3) ), PGrid( order, dims(1), dims(2), dims(3) ) )
-    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order) )
     dx = 1.0_dp / dims( 1 )
     dy = 1.0_dp / dims( 2 )
     dz = 1.0_dp / dims( 3 )
 
+    allocErr = 0
+!$OMP PARALLEL DEFAULT( NONE ) &
+!$OMP SHARED( order, nbands, npts, pointMap, offset, dx, dy, dz, isInitGrid, uofx, Pgrid ) &
+!$OMP SHARED( wvfn, distanceMap, iband, dims, phase, allocErr ) &
+!$OMP PRIVATE( P, QGrid, Q, RGrid, threadErr ) &
+!$OMP PRIVATE( ib, ip, iz, iy, izz, iyy, R, C )
+
+    allocate( P(order,order), QGrid(order,order), Q(order), RGrid(order), STAT=threadErr )
+    ! All threads must make the same decision before the band worksharing loop.
+    if( threadErr .ne. 0 ) then
+!$OMP CRITICAL
+      allocErr = max( allocErr, abs( threadErr ) )
+!$OMP END CRITICAL
+    endif
+!$OMP BARRIER
+    if( allocErr .eq. 0 ) then
+
+!$OMP DO SCHEDULE( STATIC )
     do ib = 1, nbands
       ! New band, nothing is correct
 !      isInitGrid(:,:,:) = .false.
@@ -2626,8 +2749,15 @@ module screen_wvfn_converter
       enddo ! ip
 
     enddo ! ib
+!$OMP END DO NOWAIT
 
-    deallocate( P, Q, QGrid, RGrid )
+    endif
+    if( allocated( P ) ) deallocate( P )
+    if( allocated( Q ) ) deallocate( Q )
+    if( allocated( Qgrid ) ) deallocate( Qgrid )
+    if( allocated( Rgrid ) ) deallocate( Rgrid )
+!$OMP END PARALLEL
+    ierr = allocErr
     deallocate( pointMap, phase )
 
 
@@ -3427,7 +3557,8 @@ module screen_wvfn_converter
 
 
   subroutine realu2_split( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, &
-                     posn, real_wavefunctions, imag_wavefunctions )
+                     posn, real_wavefunctions, ierr, imag_wavefunctions )
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: ngvecs, npts, nbands
     integer, intent( in ) :: gvecs( 3, ngvecs )
     real(DP), intent( in ) :: bvecs(3,3), qcart(3)
@@ -3447,11 +3578,14 @@ module screen_wvfn_converter
 
     prefac = dzero
     blockFactor = min( blockParameter, ngvecs )
-    allocate( cos_phases( npts, blockFactor ), sin_phases( npts, blockFactor ) )
-    allocate( real_uofg( blockFactor, nbands ), imag_uofg( blockFactor, nbands ) )
+    allocate( cos_phases( npts, blockFactor ), sin_phases( npts, blockFactor ), STAT=ierr )
+    if( ierr .ne. 0 ) return
+    allocate( real_uofg( blockFactor, nbands ), imag_uofg( blockFactor, nbands ), STAT=ierr )
+    if( ierr .ne. 0 ) return
 
     ! Need to block this for large cells or the memory requirement is too big
-    allocate( gplusq2( 3, blockFactor ), phse2( npts, blockFactor ) )
+    allocate( gplusq2( 3, blockFactor ), phse2( npts, blockFactor ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     do ig_start = 1, ngvecs, blockParameter
 
       ig_stop = min( ngvecs, ig_start+blockParameter - 1 )
@@ -3505,10 +3639,11 @@ module screen_wvfn_converter
 
 
   subroutine realu2( ngvecs, npts, nbands, uofg, gvecs, bvecs, qcart, & 
-                     posn, wavefunctions )
+                     posn, wavefunctions, ierr )
 #ifdef MKL_VML
     include 'mkl_vml.f90'
 #endif
+    integer, intent( inout ) :: ierr
     integer, intent( in ) :: ngvecs, npts, nbands
     integer, intent( in ) :: gvecs( 3, ngvecs )
     real(DP), intent( in ) :: bvecs(3,3), qcart(3)
@@ -3529,7 +3664,8 @@ module screen_wvfn_converter
 
     prefac = czero
     blockFactor = min( blockParameter, ngvecs )
-    allocate( phases( npts, blockFactor ) )
+    allocate( phases( npts, blockFactor ), STAT=ierr )
+    if( ierr .ne. 0 ) return
 
 
 #if 0
@@ -3562,7 +3698,8 @@ module screen_wvfn_converter
     enddo
 #else
     ! Need to block this for large cells or the memory requirement is too big
-    allocate( gplusq2( 3, blockFactor ), phse2( npts, blockFactor ) )
+    allocate( gplusq2( 3, blockFactor ), phse2( npts, blockFactor ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     do ig_start = 1, ngvecs, blockFactor
 
       ig_stop = min( ngvecs, ig_start+blockFactor - 1 )
@@ -4448,20 +4585,23 @@ module screen_wvfn_converter
 
     integer :: xchunk, iz, iy, ix, iix, i, l, m, ip, ib, itarg, xstop, lmin, lmax, nproj
     complex(DP) :: dephase, ylm
-    complex(DP), allocatable :: delta(:,:), TD(:,:)
+    complex(DP), allocatable :: TD(:,:)
     real(DP), allocatable :: projDelta(:), prefs(:)
     real(DP) :: rad, phse,posn(3)
 
     
-    allocate( prefs(0:1000) )
+    allocate( prefs(0:1000), STAT=ierr )
+    if( ierr .ne. 0 ) return
     call getprefs( prefs )
     xchunk = min( 32, uofx%dims(1) )
 
     if( uofx%dims(1) .lt. 1 ) return
 
 
-    allocate( delta( xchunk, nbandUse ), projDelta( size(betaMAtrix,1) ) )
-    allocate( TD( nbandUse, xchunk ) )
+    allocate( projDelta( size(betaMAtrix,1) ), STAT=ierr )
+    if( ierr .ne. 0 ) return
+    allocate( TD( nbandUse, xchunk ), STAT=ierr )
+    if( ierr .ne. 0 ) return
     itarg = 0
 !    write(6,*) betaMatrix(:,1,2)
 
@@ -4517,7 +4657,6 @@ module screen_wvfn_converter
 !                                      all_atoms( atomLookup( iix, iy, iz ) )%info%z, &
 !                         TD( 1, iix-ix+1 ), uofx%cUofX(iix,iy,iz,1)
           enddo
-          delta = transpose( TD )
           do ib = 1, nbandUse
             do iix = ix, xstop
 !              rad = real(delta( iix-ix+1, ib )*conjg(delta( iix-ix+1, ib )),DP)
@@ -4525,7 +4664,7 @@ module screen_wvfn_converter
 !                write(6,*) uofx%cUofX(iix,iy,iz,ib)
 !                write(6,*) delta( iix-ix+1, ib ), TD( ib,  iix-ix+1 )
 !              endif
-              uofx%cUofX(iix,iy,iz,ib) = uofx%cUofX(iix,iy,iz,ib) + delta( iix-ix+1, ib ) 
+              uofx%cUofX(iix,iy,iz,ib) = uofx%cUofX(iix,iy,iz,ib) + TD( ib, iix-ix+1 )
 !              if( rad .gt. 0.01_DP ) then
 !                write(6,*) uofx%cUofX(iix,iy,iz,ib), iix, iy, iz, ib
 !              endif
@@ -4552,7 +4691,7 @@ module screen_wvfn_converter
     enddo
 #endif
 
-    deallocate( delta, projDelta )
+    deallocate( projDelta )
 
   end subroutine swl_AugUofX
 

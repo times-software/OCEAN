@@ -3,7 +3,7 @@ ppdir '../'
 # Abinit and QE have different spin interfaces at the moment
 dft qe
 # Set this
-para_prefix{ mpirun -n 64 --map-by ppr:8:socket }
+para_prefix{ srun -n 64  }
 
 ##############################
 # Convergence Params
@@ -54,9 +54,9 @@ xred {
 znucl { 26 26 8 }
 zsymb { Fe1 Fe2 O }
 pp_list{
-fe.fhi
-fe.fhi
-o.fhi
+fe.fhi.UPF
+fe.fhi.UPF
+o.fhi.UPF
 }
 
 ecut 200
@@ -80,9 +80,11 @@ cnbse.broaden{ 0.1 }
 
 #Scaling Factor
 scfac 1.00
-occopt 3
+occopt 1
 
 nspin 2
 smag{
 starting_magnetization(1)=1,starting_magnetization(2)=-1,starting_magnetization(3)=0
 }
+structure.magnetization 0
+dft.mixing 0.5

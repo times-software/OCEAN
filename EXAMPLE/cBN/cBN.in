@@ -1,5 +1,7 @@
+dft qe
+
 screen.augment .false.
-#para_prefix{ mpirun -n 12 }
+para_prefix{ srun -n 64 }
 nkpt {12 12 12 }
 screen.nkpt{ 2 2 2 }
 ngkpt{ 8 8 8 }
@@ -17,8 +19,8 @@ rprim {
 ntypat 2 
 znucl { 5 7 }
 ppdir {'../'}
-pp_list{ b.fhi 
-         07-n.lda.fhi }
+pp_list{ b.fhi.UPF
+         07-n.lda.fhi.UPF }
 natom 2 
 typat { 1 2  }
 xred {  
