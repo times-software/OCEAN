@@ -128,184 +128,126 @@ module ocean_cks
   end subroutine ocean_cks_doLegacyCks
 
   subroutine ocean_cks_writeCksHolders( ierr )
-    use ocean_mpi
-    use ocean_dft_files, only : odf_universal2KptandSpin, odf_npool, odf_poolID, odf_getBandsForPoolID, &
-                                ODF_VALENCE, ODF_CONDUCTION 
-    use prep_system, only : system_parameters, params
+    use ocean_dft_files, only : ODF_CONDUCTION, ODF_VALENCE
     integer, intent( inout ) :: ierr
 
-
-    integer :: ikpt, ispin, fh, npool, nsites, isite, nproj, cband, vband, myk, nuni,  &
-               poolID, bandOffset, fflags, stride, i, sizeofcomplex, sizeofinteger, dumi(3)
+    integer :: isite
     character( len=14 ) :: filnam
-    complex(DP) :: dumz
-    integer( MPI_OFFSET_KIND) :: offset, offKpt
-#ifdef MPI_F08
-    type( MPI_DATATYPE ):: projVector
-#else
-    integer :: projVector
-#endif
 
-    ! For each site (and conduction/valence)
-    ! Each processor has a subset of k-points (could be all)
-    !   For each k-point a proc has, it'll have a subset of bands (could be all)
-    !     For the subset of k-point/bands the proc will have ALL projectors ( v l m )
-
-    ! To write out to file each processor maps the file to be nproj * myBands, repeating every 
-    ! nproj * totalBands * npool (which is the k-point skip)
-
-    ! how many pools are there for reading the wave functions?
-    nPool = odf_npool()
-
-    ! Figure out the offset
-    call odf_universal2KptandSpin( 1, ikpt, ispin )
-
-    if( ispin .eq. 2 ) ikpt = ikpt + product( params%kmesh )
-
-    offKpt = max( ikpt - 1, 0 )
-    write( 1000+myid, * ) ikpt, ispin, offKpt
-      
-    nuni = ceiling( real( params%nspin * params%nkpts, DP ) / real( nPool, DP ) )
-
-    nsites = ocean_cks_nsites()
-    poolID = odf_poolID()
-    write(1000+myid, * ) nuni, nsites, poolID, nPool
-    
-
-    fflags = IOR( MPI_MODE_WRONLY, MPI_MODE_CREATE )
-    fflags = IOR( fflags, MPI_MODE_UNIQUE_OPEN )
-
-#ifdef SIZEOF
-    call MPI_SIZEOF( dumz, sizeofcomplex, ierr )
-    if( ierr .ne. 0 ) return
-    call MPI_SIZEOF( i, sizeofinteger, ierr )
-    if( ierr .ne. 0 ) return
-#else
-    sizeofcomplex = 16
-    sizeofinteger = 4
-#endif
-
-    do isite = 1, nsites
-
-      nproj = size( allCksHolders( isite )%con, 1 )
-      cband = size( allCksHolders( isite )%con, 2 )
-      vband = size( allCksHolders( isite )%val, 2 )
-      myk = size( allCksHolders( isite )%con, 3 )
-      ! Do not write padded holder slots beyond the last k/spin task.
-      if( ikpt .eq. 0 ) then
-        myk = 0
-      else
-        myk = min( myk, ( params%nspin * params%nkpts - int(offKpt) + nPool - 1 ) / nPool )
-      endif
+    do isite = 1, ocean_cks_nsites()
       write( filnam, '(A8,A2,I4.4)' ) 'parcksc.', allSites( isite )%elname, allSites( isite )%indx
-
-      call MPI_FILE_OPEN( comm, filnam, fflags, MPI_INFO_NULL, fh, ierr )
+      call ocean_cks_write_file( filnam, allCksHolders( isite )%con, ODF_CONDUCTION, ierr )
       if( ierr .ne. 0 ) return
-
-      offset = 0
-      call MPI_FILE_SET_VIEW( fh, offset, MPI_INTEGER, MPI_INTEGER, "native", MPI_INFO_NULL, ierr )
-      if( ierr .ne. 0 ) return
-      if( myid .eq. 0 ) then
-        dumi(1) = nproj
-        dumi(2) = ( params%brange(4) - params%brange(3) + 1 ) * params%nkpts
-        dumi(3) = params%nspin
-        
-        call MPI_FILE_WRITE( fh, dumi, 3, MPI_INTEGER, MPI_STATUS_IGNORE, ierr )
-        if( ierr .ne. 0 ) return
-      endif
-      
-      ! See instructions above
-      stride = nproj * ( params%brange(4) - params%brange(3) + 1 ) * nPool
-      call MPI_TYPE_VECTOR( myk, nproj*cband, stride, MPI_DOUBLE_COMPLEX, projVector, ierr )
-      if( ierr .ne. 0 ) return
-
-      call MPI_TYPE_COMMIT( projVector, ierr )
-      if( ierr .ne. 0 ) return
-
-      ! get offset
-      offset = offKpt * nproj * ( params%brange(4) - params%brange(3) + 1 )
-      do i = 0, poolID - 1
-        bandOffset = odf_getBandsForPoolID( i, ODF_CONDUCTION )
-        offset = offset + bandOffset * nproj
-      enddo
-
-      offset = offset *  sizeofcomplex + 3 * sizeofinteger
-      
-      
-
-      if( isite .eq. 1 ) write( 1000+myid, * ) nproj, cband, myk, npool, stride, offset
-
-      call MPI_FILE_SET_VIEW( fh, offset, MPI_DOUBLE_COMPLEX, projVector, "native", MPI_INFO_NULL, ierr )
-      if( ierr .ne. 0 ) return
-
-
-      i = max( nproj * cband * myk, 0)
-      call MPI_FILE_WRITE_ALL( fh, allCksHolders( isite )%con, i, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-      if( ierr .ne. 0 ) return
-      
-
-      call MPI_TYPE_FREE( projVEctor, ierr )
-      if( ierr .ne. 0 ) return
-
-      call MPI_FILE_CLOSE( fh, ierr )
-      if( ierr .ne. 0 ) return
-
-
-      !!!!!!!!!!!!!!!!!!!!!!!!!!!
-
-
 
       write( filnam, '(A8,A2,I4.4)' ) 'parcksv.', allSites( isite )%elname, allSites( isite )%indx
-
-      call MPI_FILE_OPEN( comm, filnam, fflags, MPI_INFO_NULL, fh, ierr )
+      call ocean_cks_write_file( filnam, allCksHolders( isite )%val, ODF_VALENCE, ierr )
       if( ierr .ne. 0 ) return
-      offset = 0
-      call MPI_FILE_SET_VIEW( fh, offset, MPI_INTEGER, MPI_INTEGER, "native", MPI_INFO_NULL, ierr )
-      if( myid .eq. 0 ) then
-        dumi(1) = nproj
-        dumi(2) = ( params%brange(2) - params%brange(1) + 1 ) * params%nkpts
-        dumi(3) = params%nspin
+    enddo
+  end subroutine ocean_cks_writeCksHolders
 
-        call MPI_FILE_WRITE( fh, dumi, 3, MPI_INTEGER, MPI_STATUS_IGNORE, ierr )
-      endif
+  ! Gather each k-point's projectors within its pool before writing them on root.
+  subroutine ocean_cks_write_file( filnam, coefficients, bandKind, ierr )
+    use ocean_mpi, only : myid, nproc, root, comm, MPI_GATHERV, MPI_SEND, MPI_RECV, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE
+    use ocean_dft_files, only : odf_nprocPerPool, odf_poolID, odf_poolComm, odf_getPoolIndex, &
+                                odf_returnGlobalID, odf_getBandsForPoolID
+    use prep_system, only : params
+    character( len=* ), intent( in ) :: filnam
+    complex(DP), contiguous, intent( in ) :: coefficients(:,:,:)
+    integer, intent( in ) :: bandKind
+    integer, intent( inout ) :: ierr
 
-      ! See instructions above
-      stride = nproj * ( params%brange(2) - params%brange(1) + 1 ) * nPool
-      call MPI_TYPE_VECTOR( myk, nproj*vband, stride, MPI_DOUBLE_COMPLEX, projVector, ierr )
-      if( ierr .ne. 0 ) return
+    complex(DP), allocatable :: buffer(:,:)
+    integer :: counts(0:odf_nprocPerPool()-1), displs(0:odf_nprocPerPool()-1)
+    integer :: nproj, nbands, nprocPool, fh, ispin, ikpt, iuni, pool, poolID, id, source, blockCount, closeError
 
-      call MPI_TYPE_COMMIT( projVector, ierr )
-      if( ierr .ne. 0 ) return
+    ierr = 0
+    nproj = size( coefficients, 1 )
+    poolID = odf_poolID()
+    nprocPool = odf_nprocPerPool()
 
-      ! get offset
-      offset = offKpt * nproj * ( params%brange(2) - params%brange(1) + 1 )
-      do i = 0, poolID - 1
-        bandOffset = odf_getBandsForPoolID( i, ODF_VALENCE )
-        offset = offset + bandOffset * nproj
+    do id = 0, nprocPool - 1
+      counts(id) = odf_getBandsForPoolID( id, bandKind )
+    enddo
+    nbands = sum( counts )
+    if( nproc .gt. 1 ) then
+      blockCount = nproj * nbands
+      counts = counts * nproj
+      displs(0) = 0
+      do id = 1, nprocPool - 1
+        displs(id) = displs(id-1) + counts(id-1)
       enddo
 
-      offset = offset *  sizeofcomplex + 3 * sizeofinteger
+      if( myid .eq. root .or. ( poolID .eq. 0 .and. nprocPool .gt. 1 ) ) then
+        allocate( buffer(nproj,nbands), stat=ierr )
+      elseif( nprocPool .gt. 1 ) then
+        ! MPI ignores the receive buffer on the other ranks in the pool.
+        allocate( buffer(1,1), stat=ierr )
+      endif
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Failed to allocate write buffer for ', filnam
+        return
+      endif
+    endif
 
-      call MPI_FILE_SET_VIEW( fh, offset, MPI_DOUBLE_COMPLEX, projVector, "native", MPI_INFO_NULL, ierr )
-      if( ierr .ne. 0 ) return
+    if( myid .eq. root ) then
+      open( newunit=fh, file=filnam, form='unformatted', access='stream', status='replace', action='write', iostat=ierr )
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Failed to open ', filnam, ierr
+        return
+      endif
+      write(fh, iostat=ierr) nproj, nbands * params%nkpts, params%nspin
+      if( ierr .ne. 0 ) goto 111
+    endif
 
-!      i = 1
-!      call MPI_FILE_WRITE_ALL( fh, allCksHolders( isite )%val, i, projVector, MPI_STATUS_IGNORE, ierr )
-      i = max( nproj * vband * myk, 0 )
-      call MPI_FILE_WRITE_ALL( fh, allCksHolders( isite )%val, i, MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-      if( ierr .ne. 0 ) return
+    iuni = 0
+    do ispin = 1, params%nspin
+      do ikpt = 1, params%nkpts
+        pool = odf_getPoolIndex( ispin, ikpt )
+        ! The holder numbers only the k-point/spin pairs assigned to this pool.
+        if( odf_returnGlobalID( pool, poolID ) .eq. myid ) then
+          iuni = iuni + 1
+          if( nprocPool .gt. 1 ) then
+            call MPI_GATHERV( coefficients(:,:,iuni), counts(poolID), MPI_DOUBLE_COMPLEX, buffer, counts, displs, &
+                              MPI_DOUBLE_COMPLEX, 0, odf_poolComm(), ierr )
+            if( ierr .ne. 0 ) then
+              if( myid .eq. root ) goto 111
+              return
+            endif
+          endif
+          if( poolID .eq. 0 .and. myid .ne. root ) then
+            if( nprocPool .eq. 1 ) then
+              call MPI_SEND( coefficients(:,:,iuni), blockCount, MPI_DOUBLE_COMPLEX, root, 1, comm, ierr )
+            else
+              call MPI_SEND( buffer, blockCount, MPI_DOUBLE_COMPLEX, root, 1, comm, ierr )
+            endif
+            if( ierr .ne. 0 ) return
+          endif
+        endif
+        if( myid .ne. root ) cycle
 
-      call MPI_TYPE_FREE( projVEctor, ierr )
-      if( ierr .ne. 0 ) return
-
-      call MPI_FILE_CLOSE( fh, ierr )
-      if( ierr .ne. 0 ) return
-      
-
+        source = odf_returnGlobalID( pool, 0 )
+        if( source .ne. root ) then
+          call MPI_RECV( buffer, blockCount, MPI_DOUBLE_COMPLEX, source, 1, comm, MPI_STATUS_IGNORE, ierr )
+          if( ierr .ne. 0 ) goto 111
+        endif
+        if( nprocPool .eq. 1 .and. source .eq. root ) then
+          write(fh, iostat=ierr) coefficients(:,:,iuni)
+        else
+          write(fh, iostat=ierr) buffer
+        endif
+        if( ierr .ne. 0 ) goto 111
+      enddo
     enddo
 
+    if( allocated( buffer ) ) deallocate( buffer )
 
-  end subroutine
+    if( myid .ne. root ) return
+
+111 continue
+    close( fh, iostat=closeError )
+    if( ierr .eq. 0 ) ierr = closeError
+    if( ierr .ne. 0 ) write(6,*) 'Failed to write ', filnam, ierr
+  end subroutine ocean_cks_write_file
 
   subroutine ocean_cks_cleanCksHolders( )
     integer :: nsites, i
