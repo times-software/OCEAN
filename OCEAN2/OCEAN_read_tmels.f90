@@ -11,15 +11,15 @@ subroutine OCEAN_read_tmels( sys, p, file_selector, ierr )
   integer, intent( inout ) :: ierr
 
 
-  integer :: nbc(2), nbv, nk, ik, fh, elements, ic, i, j
-  integer :: ispn, ibeta, ibw, ivb(4)
+  integer :: nbc(2), nbv, nk, ik, fh, i, j
+  integer :: ispn, ibeta, ibw, ivb(4), close_err
 
   real(dp) :: inv_qlength, qinb(3), max_psi, su
   complex(dp), allocatable :: psi_in(:,:)
-  real(dp), allocatable :: psi_transpose( :, : ), re_wgt(:,:,:), im_wgt(:,:,:)
+  real(dp), allocatable :: psi_transpose(:,:), re_wgt(:,:,:), im_wgt(:,:,:)
 
 #ifdef MPI
-  integer(MPI_OFFSET_KIND) :: offset
+  integer :: count, mpierr
 #endif
 
   max_psi = 0.0_dp
@@ -55,115 +55,132 @@ subroutine OCEAN_read_tmels( sys, p, file_selector, ierr )
 
     if( myid .eq. root ) then
       write(6,*) 'Inverse Q-length:', inv_qlength
-      open(unit=99,file='tmels.info',form='formatted',status='old')
-      read(99,*) nbv, nbc(1), nbc(2), nk
-      close(99)
-      if( nk .ne. sys%nkpts ) then
+      open(newunit=fh,file='tmels.info',form='formatted',status='old',iostat=ierr)
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Unable to open tmels.info:', ierr
+        goto 111
+      endif
+      read(fh,*,iostat=ierr) nbv, nbc, nk
+      close(fh,iostat=close_err)
+      if( ierr .eq. 0 ) ierr = close_err
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Unable to read or close tmels.info:', ierr
+        goto 111
+      endif
+
+      if( nk .ne. sys%nkpts .or. nk .lt. 1 ) then
         write(6,*) 'tmels.info mismatch: nkpts', nk, sys%nkpts
         ierr = -1
-        return
+        goto 111
+      endif
+      ivb = sys%brange - sys%file_brange(1) + 1
+      if( sys%cur_run%val_bands .lt. 1 .or. sys%cur_run%num_bands .lt. 1 .or. &
+          ivb(1) .lt. 1 .or. ivb(2) .gt. nbv .or. &
+          sys%brange(3) .lt. nbc(1) .or. sys%brange(4) .gt. nbc(2) ) then
+        write(6,*) 'tmels.info mismatch: band ranges'
+        ierr = -1
+        goto 111
+      endif
+      if( sys%bwflg ) then
+        if( ivb(3) .lt. 1 .or. ivb(4) .gt. nbv .or. &
+            sys%brange(1) .lt. nbc(1) .or. sys%brange(2) .gt. nbc(2) ) then
+          write(6,*) 'tmels.info mismatch: backward band ranges'
+          ierr = -1
+          goto 111
+        endif
+      endif
+
+      allocate( psi_in( nbv, nbc(1):nbc(2) ), &
+                psi_transpose( sys%cur_run%val_bands, sys%cur_run%num_bands ), stat=ierr )
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Unable to allocate the ptmels.dat input buffer:', ierr
+        goto 111
+      endif
+      open(newunit=fh,file='ptmels.dat',form='unformatted',status='old',access='stream',iostat=ierr)
+      if( ierr .ne. 0 ) then
+        write(6,*) 'Unable to open ptmels.dat:', ierr
+        goto 111
+      endif
+
+      p%valr = 0.0_DP
+      p%vali = 0.0_DP
+
+!JTV if we want to allow spin-flipping transitions we'll need to do it here
+      do ispn = 1, min( sys%nspn, sys%valence_ham_spin )
+        ibeta = ispn * ispn
+        do ik = 1, sys%nkpts
+          read(fh,iostat=ierr) psi_in
+          if( ierr .ne. 0 ) then
+            write(6,*) 'Unable to read ptmels.dat at spin and k-point', ispn, ik, ierr
+            exit
+          endif
+
+          psi_transpose( :, : ) = inv_qlength * real( psi_in( ivb(1):ivb(2), sys%brange(3):sys%brange(4) ), DP )
+          p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) = transpose( psi_transpose )
+
+          psi_transpose( :, : ) = inv_qlength * &
+                                real( aimag( psi_in( ivb(1):ivb(2), sys%brange(3):sys%brange(4) ) ), DP )
+          p%vali(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) = -transpose( psi_transpose )
+
+          max_psi = max( max_psi, maxval( p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) ) )
+
+          if( sys%bwflg ) then
+            p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,2) = inv_qlength * &
+              real( psi_in( ivb(3):ivb(4), sys%brange(1):sys%brange(2) ), DP )
+            p%vali(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,2) = -inv_qlength * &
+              real( aimag( psi_in( ivb(3):ivb(4), sys%brange(1):sys%brange(2) ) ), DP )
+          endif
+        enddo
+        if( ierr .ne. 0 ) exit
+        su = 0.0_DP
+
+        do ibw = 1, sys%nbw
+          do ik = 1, sys%nkpts
+            do i = 1, sys%cur_run%val_bands
+              do j = 1, sys%cur_run%num_bands
+                su = su + p%valr( j, i, ik, ibeta, ibw )**2 + p%vali( j, i, ik, ibeta, ibw )**2
+              enddo
+            enddo
+          enddo
+        enddo
+
+        su = sqrt( su )
+        write(6,*) 'pnorm=', su, sys%cur_run%val_bands, sys%cur_run%num_bands, ispn, ibeta
+      enddo
+
+      close(fh,iostat=close_err)
+      if( close_err .ne. 0 ) write(6,*) 'Unable to close ptmels.dat:', close_err
+      if( ierr .eq. 0 ) ierr = close_err
+      deallocate( psi_in, psi_transpose )
+      if( ierr .ne. 0 ) goto 111
+
+      ! If using force_val_ham_spin.ipt then copy the transition matrix elements
+      if( sys%valence_ham_spin .gt. sys%nspn ) then
+        write(6,*) '--!!!!!!! Using force_val_ham_spin'
+        p%valr( :, :, :, 4, : ) = p%valr( :, :, :, 1, : )
+        p%vali( :, :, :, 4, : ) = p%vali( :, :, :, 1, : )
+        write(6,*) '--!!!!!!!'
       endif
     endif
 
+111 continue
 #ifdef MPI
-    call MPI_BCAST( nbc, 2, MPI_INTEGER, 0, comm, ierr )
-    if( ierr .ne. 0 ) return
-    call MPI_BCAST( nbv, 1, MPI_INTEGER, 0, comm, ierr )
-    if( ierr .ne. 0 ) return
+    if( nproc .gt. 1 ) then
+      ! Share the root's read status before broadcasting either part of the vector.
+      call MPI_BCAST( ierr, 1, MPI_INTEGER, root, comm, mpierr )
+      if( mpierr .ne. MPI_SUCCESS ) ierr = mpierr
+      if( ierr .ne. 0 ) return
 
-    call MPI_FILE_OPEN( comm, 'ptmels.dat', IOR(MPI_MODE_RDONLY, MPI_MODE_UNIQUE_OPEN ), MPI_INFO_NULL, fh, ierr )
-    if( ierr .ne. MPI_SUCCESS ) return
-    offset = 0
-    call MPI_FILE_SET_VIEW( fh, offset, MPI_DOUBLE_COMPLEX, MPI_DOUBLE_COMPLEX, & 
-                            'native', MPI_INFO_NULL, ierr)
-    if( ierr .ne. MPI_SUCCESS ) return
-#else
-    open( unit=99,file='ptmels.dat',form='unformatted',status='old',access='stream')
-#endif
-    allocate( psi_in( nbv, nbc(1):nbc(2) ), psi_transpose( sys%cur_run%val_bands, sys%cur_run%num_bands ) )
-
-!JTV if we want to allow spin-flipping transitions we'll need to do it here
-    do ispn = 1, min( sys%nspn, sys%valence_ham_spin )
-      ibeta = ispn * ispn
-      do ik = 1, sys%nkpts
-        ! Read in the tmels
-#ifdef MPI
-        offset = nbv * ( nbc(2) - nbc(1) + 1 ) * ( ik - 1 ) &
-               + ( int( (ispn-1)* sys%nkpts, MPI_OFFSET_KIND) * int(nbv * ( nbc(2) - nbc(1) + 1 ), MPI_OFFSET_KIND) )
-        elements = nbv * ( nbc(2) - nbc(1) + 1 )
-        call MPI_FILE_READ_AT_ALL( FH, offset, psi_in, elements, &
-                                   MPI_DOUBLE_COMPLEX, MPI_STATUS_IGNORE, ierr )
-        if( ierr .ne. MPI_SUCCESS) return
-#else
-        read(99) psi_in
-#endif
-
-  !      max_psi = max( max_psi, maxval( real(psi_in(:,:) ) ) )
-
-!TODO: right now we'll need to re-run PREP to change brange
-        ! 
-        ivb(1) = sys%brange(1) - sys%file_brange(1) + 1
-        ivb(2) = sys%brange(2) - sys%file_brange(1) + 1
-!        psi_transpose( :, : ) = inv_qlength * real( psi_in( sys%brange(1):sys%brange(2), sys%brange(3):sys%brange(4) ), DP )
-        psi_transpose( :, : ) = inv_qlength * real( psi_in( ivb(1):ivb(2), sys%brange(3):sys%brange(4) ), DP )
-        p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) = transpose( psi_transpose )
-
-        psi_transpose( :, : ) = inv_qlength &
-!                              * real( aimag( psi_in( sys%brange(1):sys%brange(2), sys%brange(3):sys%brange(4) ) ), DP )
-                              * real( aimag( psi_in( ivb(1):ivb(2), sys%brange(3):sys%brange(4) ) ), DP )
-        p%vali(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) = -transpose( psi_transpose )
-
-
-        max_psi = max( max_psi, maxval( p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,1) ) )
-
-        if( sys%bwflg ) then
-          ivb(1) = sys%brange(3) - sys%file_brange(1) + 1
-          ivb(2) = sys%brange(4) - sys%file_brange(1) + 1
-          ivb(3) = sys%brange(1) - nbc(1) + 1
-          ivb(4) = sys%brange(2) - nbc(2) + 1
-          p%valr(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,2) = inv_qlength * &
-            real( psi_in( ivb(1):ivb(2), sys%brange(1):sys%brange(2) ), DP )
-!            real( psi_in( sys%brange(3):sys%brange(4), sys%brange(1):sys%brange(2) ), DP )
-          p%vali(1:sys%cur_run%num_bands,1:sys%cur_run%val_bands,ik,ibeta,2) = -inv_qlength * &
-!            real( aimag( psi_in( ivb(1):ivb(2), ivb(3):ivb(4) ) ), DP )
-            real( aimag( psi_in( ivb(1):ivb(2), sys%brange(1):sys%brange(2) ) ), DP )
-!            real( aimag( psi_in( sys%brange(3):sys%brange(4), sys%brange(1):sys%brange(2) ) ), DP )
-        endif
-      enddo
-      su = 0.0_DP
-  
-      do ibw = 1, sys%nbw
-        do ik = 1, sys%nkpts
-          do i = 1, sys%cur_run%val_bands
-            do j = 1, sys%cur_run%num_bands
-              su = su + p%valr( j, i, ik, ibeta, ibw )**2 + p%vali( j, i, ik, ibeta, ibw )**2
-            end do
-          end do
-        end do
-      enddo
-
-      su = sqrt( su )
-      write(6,*) 'pnorm=', su, sys%cur_run%val_bands, sys%cur_run%num_bands, ispn, ibeta
-
-    enddo
-    ! If using force_val_ham_spin.ipt then copy the transition matrix elements
-    if( sys%valence_ham_spin .gt. sys%nspn ) then
-      write(6,*) '--!!!!!!! Using force_val_ham_spin'
-      p%valr( :, :, :, 4, : ) = p%valr( :, :, :, 1, : )
-      p%vali( :, :, :, 4, : ) = p%vali( :, :, :, 1, : )
-      write(6,*) '--!!!!!!!'
+      count = size( p%valr )
+      call MPI_BCAST( p%valr, count, MPI_DOUBLE_PRECISION, root, comm, ierr )
+      if( ierr .eq. MPI_SUCCESS ) call MPI_BCAST( p%vali, count, MPI_DOUBLE_PRECISION, root, comm, ierr )
     endif
-
-#ifdef MPI
-    call MPI_FILE_CLOSE( fh, ierr )
-    if( ierr .ne. MPI_SUCCESS ) return
-#else
-    close(99)
 #endif
-    deallocate( psi_in, psi_transpose )
+    if( ierr .ne. 0 ) return
 
 #if DEBUG
     if( myid .eq. 0 ) then
+      ibeta = min( sys%nspn, sys%valence_ham_spin )**2
       open(unit=99,file='tmels.test',form='formatted',status='unknown')
       do ik = 1, sys%nkpts
         do j = 1, sys%brange(4)-sys%brange(3)+1
