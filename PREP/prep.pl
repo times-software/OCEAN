@@ -563,7 +563,7 @@ sub writeOceanPrepInput
 
   open OUT, ">", "prep.tmels" or die $!;
   if( $hashRef->{'tmels'} ) {
-    print OUT ".true.\n";
+    print OUT ".true.\n.true.\n";
   } else {
     print OUT ".false.\n";
   }

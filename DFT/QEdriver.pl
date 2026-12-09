@@ -260,7 +260,7 @@ sub QErunDensity
   $ncpus = $nk if( $nk < $ncpus );
   $npool = $ncpus;
 
-  ($ncpus, $npool, $nbd) = QErunTest( $hashRef, "scf.in", 1, 1, 1 );
+  ($ncpus, $npool, $nbd) = QErunTest( $hashRef, "scf.in", 0, 1, 1 );
 
   my $prevNpool = $npool;
   ($ncpus, $npool, $nbd) = QErunTest( $hashRef, "scf.in", $ncpus, $npool, $nbd);
@@ -306,8 +306,8 @@ sub QErunTest
   open TMP, '>', "system.EXIT" or die "Failed to open file system.EXIT\n$!";
   close TMP;
 
-  if( $previousNcpus == 1 ) {
-    QErunPW( $hashRef->{'general'}->{'redirect'}, $hashRef->{'computer'}->{'para_prefix'}, "" , $fileName, "test.out" );
+  if( $previousNcpus == 0 ) {
+    QErunPW( $hashRef->{'general'}->{'redirect'}, $hashRef->{'computer'}->{'ser_prefix'}, "" , $fileName, "test.out" );
   } else {
     my $prefix = $hashRef->{'computer'}->{'para_prefix'};
     $prefix =~ s/$hashRef->{'computer'}->{'ncpus'}/$previousNcpus/ 
